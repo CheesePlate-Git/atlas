@@ -67,6 +67,7 @@ class SettingsView(QWidget):
             ("show_hidden", "Show hidden files", "Include files and folders starting with a dot.", True),
             ("treemap", "Show treemap", "The disk map above the file list in Overview.", True),
             ("inspector", "Details panel", "The panel on the right with stats, preview and actions.", True),
+            ("restore_tabs", "Reopen tabs", "Start with the tabs that were open last time.", True),
         ]
         title = label("Settings", "Title")
         lay = QVBoxLayout(self.frame)

@@ -27,6 +27,7 @@ class Breadcrumb(QWidget):
         while self.lay.count():
             it = self.lay.takeAt(0)
             if it.widget():
+                it.widget().hide()
                 it.widget().deleteLater()
         chain = [node] + list(node.ancestors())
         chain.reverse()

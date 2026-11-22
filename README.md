@@ -37,6 +37,11 @@ Scans run in the background, one per location: results appear while scanning, yo
 locations meanwhile (the scan keeps going), and cancel with Esc / the Cancel button / the spinner in the top bar. Quick Look (`Space`) plays videos and audio and shows all pages of PDFs; `Shift+↑↓`, `PgUp/PgDn`, `Home/End` scroll
 PDFs, text and folder previews.
 
+Tabs work like in Dolphin: `Ctrl+T` new tab, `Ctrl+W` close, `Ctrl+Tab` / `Ctrl+PgUp/PgDn` switch,
+`Alt+1…9` jump, `Ctrl+Shift+T` reopen; middle-click a folder (list, treemap, sidebar) to open it in a background
+tab, drop files on a tab to copy/move them there. Each tab keeps its own scan, folder and history, and the tabs
+are reopened on the next start (Settings → Reopen tabs).
+
 Files open with your default app (from `mimeapps.list`, no app chooser popping up). Drag files from the list or
 the treemap into other apps; drop files onto Atlas (a folder row, a treemap tile or the list) to copy or move them
 (`Ctrl` = copy, `Shift` = move, otherwise Atlas asks). The right-click menu offers the default app, an

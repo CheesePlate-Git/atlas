@@ -21,6 +21,7 @@ from .explorer import ExplorerPage
 from .inspector import Inspector
 from .pages import CleanupPage, DuplicatesPage, LargeOldPage, NetworkPage, OrganizerPage, PilePage, VirusPage
 from .sidebar import Sidebar
+from .tabs import Tab, TabStrip
 from .state import Pile, settings
 from .widgets import Toast, button, icon_button, label, run_task, Spinner
 
@@ -121,6 +122,9 @@ class MainWindow(QMainWindow):
         self.undo_stack: list = []
         self.current_view = 0
         self.chord = None
+        self.tabs: list[Tab] = []
+        self.tab_i = 0
+        self.closed_tabs: list[Tab] = []
 
         # ---------------------------------------------------------------- layout
         self.sidebar = Sidebar()
@@ -202,6 +206,16 @@ class MainWindow(QMainWindow):
         cl.setContentsMargins(0, 0, 0, 0)
         cl.setSpacing(0)
         cl.addWidget(top)
+        self.tabstrip = TabStrip(lambda: self.new_tab())
+        self.tabbar = self.tabstrip.bar
+        self.tabbar.currentChanged.connect(self._tab_clicked)
+        self.tabbar.tabMoved.connect(self._tab_moved)
+        self.tabbar.closeClicked.connect(self.close_tab)
+        self.tabbar.middleClicked.connect(self.close_tab)
+        self.tabbar.emptyDoubleClicked.connect(lambda: self.new_tab())
+        self.tabbar.menuRequested.connect(self._tab_menu)
+        self.tabstrip.hide()
+        cl.addWidget(self.tabstrip)
         content = QHBoxLayout()
         content.setSpacing(0)
         content.addWidget(self.stack, 1)
@@ -251,14 +265,7 @@ class MainWindow(QMainWindow):
         self.set_autosort(self.settings.value("sort/auto", False, type=bool), quiet=True)
 
         self.switch_view(0)
-        select = None
-        if start_path and os.path.exists(start_path) and not os.path.isdir(start_path):
-            select = start_path
-            start_path = os.path.dirname(start_path)
-        start = start_path or self.settings.value("last_root", os.path.expanduser("~"))
-        if not os.path.isdir(start):
-            start = os.path.expanduser("~")
-        QTimer.singleShot(50, lambda: self.start_scan(start, then_select=select))
+        self._restore_tabs(start_path)
 
     # ================================================================== scanning (one workspace per location)
     MAX_WORKSPACES = 5
@@ -322,7 +329,8 @@ class MainWindow(QMainWindow):
 
     def _evict_workspaces(self):
         while len(self.workspaces) > self.MAX_WORKSPACES:
-            idle = [w for w in self.workspaces.values() if w.task is None and w is not self.ws]
+            used = {t.ws_path for t in self.tabs}
+            idle = [w for w in self.workspaces.values() if w.task is None and w is not self.ws and w.path not in used]
             if not idle:
                 return
             old = min(idle, key=lambda w: w.last_used)
@@ -547,6 +555,7 @@ class MainWindow(QMainWindow):
     def update_nav_buttons(self):
         self.btn_back.setEnabled(bool(self.explorer.back_stack))
         self.btn_fwd.setEnabled(bool(self.explorer.fwd_stack))
+        self._update_tab_labels()
 
     def current_page(self):
         return self.pages[self.current_view]
@@ -829,6 +838,8 @@ class MainWindow(QMainWindow):
         elif key == "inspector":
             if on != self.inspector_on:
                 self.toggle_inspector()
+        else:
+            s.setValue(key, on)
 
     def handle_request(self, msg: dict):
         """Another launch (Super+F, opening a folder, D-Bus "show in folder") reached this window."""
@@ -836,7 +847,7 @@ class MainWindow(QMainWindow):
         if os.environ.get("ATLAS_DEBUG"):
             print("[atlas] request", msg, flush=True)
         if path:
-            self.goto_path(path)
+            self.open_in_tab(path)
         if self.isMinimized():
             self.showNormal()
         self.show()
@@ -1088,6 +1099,296 @@ class MainWindow(QMainWindow):
 
         run_task(fileops.transfer, paths, dest, move, on_done=done, on_fail=fail)
 
+    # ================================================================== tabs
+    def _restore_tabs(self, start_path=None):
+        import json
+        tabs = []
+        if self.settings.value("restore_tabs", True, type=bool):
+            try:
+                tabs = [Tab.from_dict(d) for d in json.loads(self.settings.value("tabs", "[]") or "[]")]
+            except (ValueError, TypeError, AttributeError):
+                tabs = []
+        idx = self.settings.value("tab_index", 0, type=int)
+        if not tabs and start_path:
+            tabs, idx = [], 0
+        elif not tabs:
+            last = self.settings.value("last_root", os.path.expanduser("~"))
+            tabs = [Tab(last, last)]
+            idx = 0
+        self.tabs = tabs
+        self.tab_i = max(0, min(idx, len(tabs) - 1))
+        for i, t in enumerate(tabs):
+            self.tabbar.add(self._tab_title(t), i)
+        if start_path:
+            folder = start_path if os.path.isdir(start_path) else os.path.dirname(start_path)
+            sel = None if os.path.isdir(start_path) else start_path
+            hit = next((i for i, t in enumerate(self.tabs) if t.path == folder), None)
+            if hit is None:
+                self.tabs.append(Tab(folder, None, sel))
+                self.tabbar.add(self._tab_title(self.tabs[-1]), len(self.tabs) - 1)
+                hit = len(self.tabs) - 1
+            else:
+                self.tabs[hit].select = sel or self.tabs[hit].select
+            self.tab_i = hit
+        self.tabbar.blockSignals(True)
+        self.tabbar.setCurrentIndex(self.tab_i)
+        self.tabbar.blockSignals(False)
+        self._tabs_changed()
+        QTimer.singleShot(50, lambda: self._load_tab(self.tabs[self.tab_i]))
+
+    def _save_tabs(self):
+        import json
+        self._save_tab()
+        self.settings.setValue("tabs", json.dumps([t.to_dict() for t in self.tabs]))
+        self.settings.setValue("tab_index", self.tab_i)
+
+    @property
+    def tab(self) -> Tab | None:
+        return self.tabs[self.tab_i] if 0 <= self.tab_i < len(self.tabs) else None
+
+    def _save_tab(self):
+        """Remember where the current tab is (the explorer view is shared by all tabs)."""
+        t = self.tab
+        if t is None or self.ws is None:
+            return
+        t.ws_path = self.ws.path
+        ex = self.explorer
+        if ex.node is not None and self.ws.root is not None and ex.node.root() is self.ws.root:
+            t.path = ex.node.path()
+            sel = ex.selected_nodes()
+            t.select = sel[0].path() if sel else None
+            t.back, t.fwd = list(ex.back_stack), list(ex.fwd_stack)
+        elif t.path is None or not (t.path + "/").startswith(self.ws.path.rstrip("/") + "/"):
+            t.path = self.ws.path
+
+    def _load_tab(self, t: Tab):
+        """Show a tab: reuse its scan if it is still in memory, otherwise scan its location."""
+        path = os.path.expanduser(t.path or "~")
+        while path and path != "/" and not os.path.exists(path):
+            path = os.path.dirname(path)
+        t.path = path or os.path.expanduser("~")
+        if not t.ws_path or not (t.path + "/").startswith(t.ws_path.rstrip("/") + "/") or not os.path.isdir(t.ws_path):
+            t.ws_path = t.path
+        self._tab_loading = True
+        try:
+            self._load_tab_inner(t, t.path, t.select, list(t.back), list(t.fwd))
+        finally:
+            self._tab_loading = False
+        self.update_nav_buttons()
+
+    def _load_tab_inner(self, t: Tab, path, select, back, fwd):
+        if self.current_view != 0:
+            self.switch_view(0)
+        ws = self.workspaces.get(t.ws_path)
+        if ws is None:
+            ws = next((w for w in self.workspaces.values() if w.root is not None
+                       and (t.path + "/").startswith(w.path.rstrip("/") + "/") and w.root.find(t.path) is not None), None)
+            if ws is not None:
+                t.ws_path = ws.path
+        if ws is None:
+            want = select if select and os.path.exists(select) else (path if path != t.ws_path else None)
+            self.start_scan(t.ws_path, then_select=want)
+            return
+        self.activate(ws)
+        if ws.root is not None:
+            node = ws.root.find(path) or ws.root
+            sel = ws.root.find(select) if select else None
+            self.explorer.show_node(node, select=sel if sel is not None and sel.parent is node else None,
+                                    push_history=False)
+            root = ws.root
+            self.explorer.back_stack = [n for n in back if n.root() is root]
+            self.explorer.fwd_stack = [n for n in fwd if n.root() is root]
+            self.explorer.focus_main()
+        elif path != ws.path:
+            ws.then_select = select or path
+        t.path, t.select = path, select
+
+    def _tab_title(self, t: Tab) -> str:
+        p = (t.path or "~").rstrip("/") or "/"
+        lbl = self.sidebar.place_label(p)
+        return lbl or os.path.basename(p) or "/"
+
+    def _update_tab_labels(self):
+        if not self.tabs or not hasattr(self, "tabbar"):
+            return
+        t = self.tab
+        ex = self.explorer
+        if t is not None and self.current_view == 0 and not getattr(self, "_tab_loading", False):
+            if ex.node is not None and self.ws is not None and ex.node.root() is self.ws.root:
+                t.path = ex.node.path()
+                t.ws_path = self.ws.path
+            elif self.ws is not None and not (t.path + "/").startswith(self.ws.path.rstrip("/") + "/"):
+                t.path, t.ws_path = self.ws.path, self.ws.path
+        for i, tab in enumerate(self.tabs):
+            title = self._tab_title(tab)
+            w = self.workspaces.get(tab.ws_path or "")
+            if w is not None and w.task is not None:
+                title += "  …"
+            if self.tabbar.tabText(i) != title:
+                self.tabbar.setTabText(i, title)
+            self.tabbar.setTabToolTip(i, fmt.home_short(tab.path or ""))
+
+    def _tabs_changed(self):
+        self.tabstrip.setVisible(len(self.tabs) > 1)
+        self._update_tab_labels()
+        self._save_tabs_later()
+
+    def _save_tabs_later(self):
+        if not hasattr(self, "_tab_save_timer"):
+            self._tab_save_timer = QTimer(self, singleShot=True, interval=800, timeout=self._save_tabs)
+        self._tab_save_timer.start()
+
+    def switch_tab(self, i: int):
+        if not self.tabs:
+            return
+        i %= len(self.tabs)
+        if i == self.tab_i:
+            if self.current_view != 0:
+                self.switch_view(0)
+            return
+        self._save_tab()
+        self.tab_i = i
+        self.tabbar.blockSignals(True)
+        self.tabbar.setCurrentIndex(i)
+        self.tabbar.blockSignals(False)
+        self._load_tab(self.tabs[i])
+        self._tabs_changed()
+
+    def _tab_clicked(self, i):
+        if 0 <= i < len(self.tabs) and i != self.tab_i:
+            self.switch_tab(i)
+
+    def _tab_moved(self, frm, to):
+        t = self.tabs.pop(frm)
+        self.tabs.insert(to, t)
+        if self.tab_i == frm:
+            self.tab_i = to
+        elif frm < self.tab_i <= to:
+            self.tab_i -= 1
+        elif to <= self.tab_i < frm:
+            self.tab_i += 1
+        self._save_tabs_later()
+
+    def new_tab(self, path: str | None = None, switch: bool = True, select: str | None = None):
+        """Open a tab next to the current one – at `path`, or a copy of the current location."""
+        self._save_tab()
+        cur = self.tab
+        if path is None:
+            t = Tab(cur.path if cur else os.path.expanduser("~"), cur.ws_path if cur else None,
+                    cur.select if cur else None)
+        else:
+            path = os.path.abspath(os.path.expanduser(path))
+            ws_path = None
+            for w in sorted(self.workspaces.values(), key=lambda w: -len(w.path)):
+                if w.root is not None and (path + "/").startswith(w.path.rstrip("/") + "/") and w.root.find(path):
+                    ws_path = w.path
+                    break
+            t = Tab(path, ws_path, select)
+        i = self.tab_i + 1
+        self.tabs.insert(i, t)
+        self.tabbar.blockSignals(True)
+        self.tabbar.add(self._tab_title(t), i)
+        if not switch:
+            self.tabbar.setCurrentIndex(self.tab_i)
+        self.tabbar.blockSignals(False)
+        if switch:
+            self._switch_to_new(i)
+        else:
+            self._tabs_changed()
+            self.toast(f"Opened {self._tab_title(t)} in a new tab", "info", "Show", lambda t=t: self._show_tab(t), ms=2500)
+        return t
+
+    def _switch_to_new(self, i):
+        # the current tab was already saved in new_tab; move without saving it again
+        self.tab_i = i
+        self.tabbar.blockSignals(True)
+        self.tabbar.setCurrentIndex(i)
+        self.tabbar.blockSignals(False)
+        self._load_tab(self.tabs[i])
+        self._tabs_changed()
+
+    def _show_tab(self, t):
+        if t in self.tabs:
+            self.switch_tab(self.tabs.index(t))
+
+    def close_tab(self, i: int | None = None):
+        if i is None:
+            i = self.tab_i
+        if not (0 <= i < len(self.tabs)):
+            return
+        if len(self.tabs) == 1:
+            self.toast("This is the last tab", "info", ms=1800)
+            return
+        self._save_tab()
+        t = self.tabs.pop(i)
+        self.closed_tabs.append(t)
+        self.closed_tabs = self.closed_tabs[-20:]
+        self.tabbar.blockSignals(True)
+        self.tabbar.removeTab(i)
+        if i < self.tab_i:
+            self.tab_i -= 1
+            self.tabbar.setCurrentIndex(self.tab_i)
+            self.tabbar.blockSignals(False)
+        elif i == self.tab_i:
+            self.tab_i = min(i, len(self.tabs) - 1)
+            self.tabbar.setCurrentIndex(self.tab_i)
+            self.tabbar.blockSignals(False)
+            self._load_tab(self.tabs[self.tab_i])
+        else:
+            self.tabbar.setCurrentIndex(self.tab_i)
+            self.tabbar.blockSignals(False)
+        self._tabs_changed()
+
+    def close_other_tabs(self, keep: int):
+        for i in reversed(range(len(self.tabs))):
+            if i != keep and len(self.tabs) > 1:
+                self.close_tab(i if i < len(self.tabs) else len(self.tabs) - 1)
+
+    def reopen_closed_tab(self):
+        if not self.closed_tabs:
+            self.toast("No closed tabs", "info", ms=1500)
+            return
+        t = self.closed_tabs.pop()
+        self._save_tab()
+        i = self.tab_i + 1
+        self.tabs.insert(i, t)
+        self.tabbar.blockSignals(True)
+        self.tabbar.add(self._tab_title(t), i)
+        self.tabbar.blockSignals(False)
+        self._switch_to_new(i)
+
+    def open_in_tab(self, path: str):
+        """External request (another app, D-Bus): reuse a tab already showing the folder, else open a new tab."""
+        path = os.path.abspath(os.path.expanduser(path))
+        folder = path if os.path.isdir(path) else os.path.dirname(path)
+        self._save_tab()
+        for i, t in enumerate(self.tabs):
+            if t.path == folder:
+                self.switch_tab(i)
+                if folder != path:
+                    self.goto_path(path)
+                return
+        cur = self.tab
+        if cur is not None and self.ws is None:
+            self.goto_path(path)  # nothing shown yet – use the current tab
+            return
+        self.new_tab(folder, select=None if folder == path else path)
+        if folder != path and self.tree is not None:
+            self.goto_path(path)
+
+    def _tab_menu(self, i, pos):
+        m = QMenu(self)
+        m.addAction(icons.icon("plus"), "New Tab\tCtrl+T", lambda: self.new_tab())
+        if i >= 0:
+            m.addAction(icons.icon("copy"), "Duplicate Tab", lambda: (self.switch_tab(i), self.new_tab()))
+            m.addSeparator()
+            m.addAction(icons.icon("x"), "Close Tab\tCtrl+W", lambda: self.close_tab(i))
+            if len(self.tabs) > 1:
+                m.addAction("Close Other Tabs", lambda: self.close_other_tabs(i))
+        if self.closed_tabs:
+            m.addAction(icons.icon("left"), "Reopen Closed Tab\tCtrl+Shift+T", self.reopen_closed_tab)
+        m.exec(pos)
+
     # ================================================================== drag & drop
     def _setup_dnd(self):
         from . import dnd
@@ -1123,6 +1424,35 @@ class MainWindow(QMainWindow):
                 return n.path()
             return ex.node.path() if ex.node is not None else None
         self._dnd.append(dnd.FileDropTarget(ex.table.viewport(), table_dest, self.transfer_paths))
+        # files dropped on a tab go into that tab's folder
+        self._dnd.append(dnd.FileDropTarget(
+            self.tabbar, lambda pos: (self.tabs[self.tabbar.tabAt(pos)].path if self.tabbar.tabAt(pos) >= 0 else None),
+            self.transfer_paths))
+
+        # middle-click opens folders in a new background tab (like Dolphin)
+        from .tabs import MiddleClick
+        from .sidebar import ROLE_PATH
+
+        def table_path(pos):
+            ix = ex.table.indexAt(pos)
+            n = ex.proxy.data(ix, Qt.UserRole + 1) if ix.isValid() else None
+            return n.path() if n is not None and n.is_dir else None
+
+        def tm_path(pos):
+            it = tm.item_at(pos)
+            n = it.node if it is not None and not isinstance(it.node, Others) else None
+            return n.path() if n is not None and n.is_dir else None
+
+        def side_path(lst):
+            def f(pos):
+                it = lst.itemAt(pos)
+                p = it.data(ROLE_PATH) if it is not None else None
+                return p if isinstance(p, str) and p and os.path.isdir(p) else None
+            return f
+        bg = lambda p: self.new_tab(p, switch=False)  # noqa: E731
+        self._dnd += [MiddleClick(ex.table.viewport(), table_path, bg), MiddleClick(tm, tm_path, bg),
+                      MiddleClick(self.sidebar.places.viewport(), side_path(self.sidebar.places), bg),
+                      MiddleClick(self.sidebar.devices.viewport(), side_path(self.sidebar.devices), bg)]
         self._dnd.append(dnd.FileDropTarget(tm, tm_dest, self.transfer_paths))
 
     # ================================================================== context menu
@@ -1145,8 +1475,10 @@ class MainWindow(QMainWindow):
         default = None if n.is_dir else fileops.default_app_for(paths[0])
         if n.is_dir and explorer and not many:
             m.addAction(icons.icon("zoom"), "Open Folder\tEnter", lambda: self.goto_node(n))
+            m.addAction(icons.icon("plus"), "Open in New Tab\tMiddle-click", lambda: self.new_tab(paths[0]))
         elif n.is_dir:
             m.addAction(icons.icon("folder"), "Open in Atlas\tEnter", lambda: self.goto_path(paths[0]))
+            m.addAction(icons.icon("plus"), "Open in New Tab", lambda: self.new_tab(paths[0]))
         else:
             ic = (openwith.app_icon(default.icon) if default else None) or icons.icon("open")
             m.addAction(ic, f"Open with {default.name}\tEnter" if default else "Open\tEnter",
@@ -1167,6 +1499,9 @@ class MainWindow(QMainWindow):
         sub.addAction(icons.icon("search"), "Other Application …\tCtrl+Enter", self.open_with_selected)
         m.addAction(icons.icon("eye"), "Quick Look\tSpace", self.quick_look)
         m.addAction(icons.icon("reveal"), "Show in Folder\tE", self.reveal_selected)
+        if not n.is_dir and not many:
+            m.addAction(icons.icon("plus"), "Show in New Tab", lambda: self.new_tab(os.path.dirname(paths[0]),
+                                                                                     select=paths[0]))
         if n.is_dir and not many:
             m.addAction(icons.icon("code"), "Open Terminal Here", lambda: self.open_terminal(paths[0]))
         m.addSeparator()
@@ -1248,6 +1583,13 @@ class MainWindow(QMainWindow):
             Command("Discard Pile", "pile", lambda: self.switch_view(6), "7", "delete marked"),
             Command("Network", "globe", lambda: self.switch_view(7), "8", "smb sftp server share connect"),
             Command("Rescan", "refresh", self.rescan, "Ctrl R", "refresh reload"),
+            Command("New Tab", "plus", lambda: self.new_tab(), "Ctrl T", "tab open duplicate"),
+            *([Command("Close Tab", "x", self.close_tab, "Ctrl W", "tab")] if len(self.tabs) > 1 else []),
+            *([Command("Reopen Closed Tab", "left", self.reopen_closed_tab, "Ctrl Shift T", "tab undo")]
+              if self.closed_tabs else []),
+            *[Command(f"Tab: {self.tabbar.tabText(i).rstrip(' …')}", "folder", lambda i=i: self.switch_tab(i),
+                      f"Alt {i + 1}" if i < 8 else "", "tab switch " + fmt.home_short(t.path or ""), "Tabs")
+              for i, t in enumerate(self.tabs) if len(self.tabs) > 1 and i != self.tab_i],
             *([Command("Cancel Scan", "stop", self.cancel_scan, "Esc", "stop abort")]
               if self.ws is not None and self.ws.task is not None else []),
             *[Command(f"{'Eject' if d.removable else 'Unmount'} {d.title}", "eject",
@@ -1293,6 +1635,18 @@ class MainWindow(QMainWindow):
             if key in (Qt.Key_Return, Qt.Key_Enter):
                 self.open_with_selected()
                 return True
+            if key == Qt.Key_T:
+                self.reopen_closed_tab() if shift else self.new_tab()
+                return True
+            if key == Qt.Key_W and not shift:
+                self.close_tab()
+                return True
+            if key in (Qt.Key_Tab, Qt.Key_Backtab):
+                self.switch_tab(self.tab_i + (-1 if shift or key == Qt.Key_Backtab else 1))
+                return True
+            if key in (Qt.Key_PageDown, Qt.Key_PageUp) and not shift:
+                self.switch_tab(self.tab_i + (1 if key == Qt.Key_PageDown else -1))
+                return True
             if key == Qt.Key_Comma:
                 self.show_settings()
                 return True
@@ -1328,6 +1682,10 @@ class MainWindow(QMainWindow):
             self.show_help()
             return True
         if alt and not ctrl:
+            if Qt.Key_1 <= key <= Qt.Key_9:
+                n = key - Qt.Key_1
+                self.switch_tab(len(self.tabs) - 1 if key == Qt.Key_9 else min(n, len(self.tabs) - 1))
+                return True
             if key == Qt.Key_Left:
                 self.explorer.go_back()
                 return True
@@ -1490,6 +1848,7 @@ class MainWindow(QMainWindow):
         v.scrollTo(ix)
 
     def closeEvent(self, e):
+        self._save_tabs()
         for w in self.scanning_workspaces():
             w.task.cancel()
         super().closeEvent(e)
