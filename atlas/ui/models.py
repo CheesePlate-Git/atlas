@@ -4,7 +4,7 @@ from __future__ import annotations
 import os
 
 from PySide6.QtCore import QAbstractTableModel, QModelIndex, QRectF, QSortFilterProxyModel, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QPainter
+from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import QAbstractItemView, QHeaderView, QStyle, QStyledItemDelegate, QTableView
 
 from ..core import fmt
@@ -26,6 +26,25 @@ COLUMNS = {
     "used": "Last Used",
     "location": "Location",
 }
+
+
+_faded: dict[int, QIcon] = {}
+
+
+def faded(icon: QIcon) -> QIcon:
+    key = icon.cacheKey()
+    f = _faded.get(key)
+    if f is None:
+        pm = icon.pixmap(16, 16)
+        out = QPixmap(pm.size())
+        out.setDevicePixelRatio(pm.devicePixelRatio())
+        out.fill(Qt.transparent)
+        p = QPainter(out)
+        p.setOpacity(0.4)
+        p.drawPixmap(0, 0, pm)
+        p.end()
+        f = _faded[key] = QIcon(out)
+    return f
 
 
 def display_name(n: Node) -> str:
@@ -153,7 +172,10 @@ class NodeTableModel(QAbstractTableModel):
         elif role == Qt.DecorationRole and col == "name":
             if n.denied:
                 return icons.icon("lock", theme.TEXT3, 16)
-            return icons.node_icon(n.is_dir, None if n.is_dir else fmt.category(n.name))
+            ic = icons.node_icon(n.is_dir, None if n.is_dir else fmt.category(n.name))
+            if self.cut and self.path_of(n) in self.cut:
+                return faded(ic)   # cut and waiting to be pasted
+            return ic
         elif role == Qt.ForegroundRole:
             if self.cut and self.path_of(n) in self.cut:
                 return QColor(theme.TEXT3)
@@ -266,7 +288,7 @@ class ShareDelegate(QStyledItemDelegate):
 
 
 def make_table(model, proxy=None, stretch_col=0, widths=None) -> QTableView:
-    from .filetable import GUTTER, FileTable, NameDelegate
+    from .filetable import FileTable
     t = FileTable()
     t.setModel(proxy or model)
     t.setShowGrid(False)
@@ -302,9 +324,6 @@ def make_table(model, proxy=None, stretch_col=0, widths=None) -> QTableView:
             h.resizeSection(i, widths.get(c, defaults.get(c, 120)))
     if "share" in cols:
         t.setItemDelegateForColumn(cols.index("share"), ShareDelegate(t))
-    if "name" in cols:
-        t.gutter = GUTTER       # room left of the names to click-mark and lasso rows
-        t.setItemDelegateForColumn(cols.index("name"), NameDelegate(t))
     return t
 
 

@@ -72,8 +72,7 @@ class FileDragSource(QObject):
 def for_item_view(view: QAbstractItemView, get_paths):
     """Drag support for a table/tree: only starts when the press is on a row."""
     def can_start(pos):
-        in_gutter = getattr(view, "in_gutter", None)
-        return view.indexAt(pos).isValid() and not (in_gutter and in_gutter(pos))
+        return view.indexAt(pos).isValid()
     return FileDragSource(view.viewport(), get_paths, can_start)
 
 

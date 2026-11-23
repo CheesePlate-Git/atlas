@@ -91,3 +91,113 @@ def restore_default(previous: str | None):
             os.remove(_dbus_file())
     except OSError:
         pass
+
+
+# ---------------------------------------------------------------------------- file picker (xdg-desktop-portal)
+PORTAL_NAME = "org.freedesktop.impl.portal.desktop.atlas"
+PICKER_LINE = "org.freedesktop.impl.portal.FileChooser=atlas"
+
+
+def _data_home() -> str:
+    return os.environ.get("XDG_DATA_HOME", os.path.expanduser("~/.local/share"))
+
+
+def _portal_service_file() -> str:
+    return os.path.join(_data_home(), "dbus-1", "services", PORTAL_NAME + ".service")
+
+
+def _portal_file() -> str:
+    return os.path.join(_data_home(), "xdg-desktop-portal", "portals", "atlas.portal")
+
+
+def _portal_conf() -> tuple[str, str]:
+    """(user config file, system file it starts from) for the current desktop, e.g. hyprland-portals.conf."""
+    desk = (os.environ.get("XDG_CURRENT_DESKTOP", "") or "").split(":")[0].lower()
+    name = f"{desk}-portals.conf" if desk else "portals.conf"
+    cfg = os.path.join(os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("~/.config")), "xdg-desktop-portal")
+    return os.path.join(cfg, name), os.path.join("/usr/share/xdg-desktop-portal", name)
+
+
+def picker_enabled() -> bool:
+    conf, _ = _portal_conf()
+    try:
+        with open(conf, encoding="utf-8") as fh:
+            return any(l.strip() == PICKER_LINE for l in fh) and os.path.exists(_portal_file())
+    except OSError:
+        return False
+
+
+def _write_portal_files():
+    os.makedirs(os.path.dirname(_portal_service_file()), exist_ok=True)
+    with open(_portal_service_file(), "w", encoding="utf-8") as fh:
+        fh.write(f"[D-BUS Service]\nName={PORTAL_NAME}\nExec={project_dir()}/atlas.sh --portal\n")
+    os.makedirs(os.path.dirname(_portal_file()), exist_ok=True)
+    with open(_portal_file(), "w", encoding="utf-8") as fh:
+        fh.write(f"[portal]\nDBusName={PORTAL_NAME}\nInterfaces=org.freedesktop.impl.portal.FileChooser\n")
+
+
+def _restart_portal():
+    for cmd in (["busctl", "--user", "call", "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus",
+                 "ReloadConfig"],
+                ["systemctl", "--user", "restart", "xdg-desktop-portal.service"]):
+        try:
+            subprocess.run(cmd, capture_output=True, timeout=10)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+
+
+def enable_picker():
+    """Other apps' "Open / Save / Select Folder" dialogs open Atlas's picker (see atlas/portal.py)."""
+    _write_portal_files()
+    conf, system = _portal_conf()
+    lines = []
+    if os.path.exists(conf):
+        with open(conf, encoding="utf-8") as fh:
+            lines = fh.read().splitlines()
+    elif os.path.exists(system):
+        with open(system, encoding="utf-8") as fh:
+            lines = fh.read().splitlines()
+    lines = [l for l in lines if not l.strip().startswith("org.freedesktop.impl.portal.FileChooser=")]
+    if not any(l.strip() == "[preferred]" for l in lines):
+        lines = ["[preferred]", "default=gtk"] + lines
+    i = next(i for i, l in enumerate(lines) if l.strip() == "[preferred]")
+    lines.insert(i + 1, PICKER_LINE)
+    os.makedirs(os.path.dirname(conf), exist_ok=True)
+    with open(conf, "w", encoding="utf-8") as fh:
+        fh.write("\n".join(lines) + "\n")
+    _restart_portal()
+
+
+def disable_picker():
+    conf, _ = _portal_conf()
+    try:
+        with open(conf, encoding="utf-8") as fh:
+            lines = fh.read().splitlines()
+        with open(conf, "w", encoding="utf-8") as fh:
+            fh.write("\n".join(l for l in lines if l.strip() != PICKER_LINE) + "\n")
+    except OSError:
+        pass
+    _restart_portal()
+
+
+def refresh_paths():
+    """After Atlas was moved to another folder: point the launcher and D-Bus files that exist to the new place."""
+    root = project_dir()
+    desk = os.path.join(_apps_dir(), DESKTOP_ID)
+    try:
+        with open(desk, encoding="utf-8") as fh:
+            if f"Exec={root}/atlas.sh" not in fh.read():
+                write_desktop_entry()
+    except OSError:
+        pass
+    for path, exec_line in ((_dbus_file(), f"Exec={root}/atlas.sh --dbus"),
+                            (_portal_service_file(), f"Exec={root}/atlas.sh --portal")):
+        try:
+            with open(path, encoding="utf-8") as fh:
+                text = fh.read()
+        except OSError:
+            continue
+        if "atlas.sh" in text and exec_line not in text:
+            lines = [exec_line if l.startswith("Exec=") else l for l in text.splitlines()]
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write("\n".join(lines) + "\n")

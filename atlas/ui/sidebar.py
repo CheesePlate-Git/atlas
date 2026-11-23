@@ -1,11 +1,11 @@
-"""Left sidebar: places, tools and the discard pile."""
+"""Left sidebar: places, recent folders, devices, the tools popup and the discard pile."""
 from __future__ import annotations
 
 import os
 import shutil
 
-from PySide6.QtCore import QRectF, QSize, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter
+from PySide6.QtCore import QEasingCurve, QEvent, QPropertyAnimation, QRect, QRectF, QSize, Qt, Signal
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QTransform
 from PySide6.QtWidgets import (QScrollArea, QWidget, QFrame, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QPushButton,
                                QStyledItemDelegate, QStyle, QVBoxLayout)
 
@@ -21,8 +21,8 @@ TOOLS = [
     (3, "Large & Unused", "clock", "4"),
     (4, "Sort Downloads", "sort", "5"),
     (5, "Virus Scan", "shield", "6"),
-    (6, "Discard Pile", "pile", "7"),
 ]
+RECENT_SHOWN = 5
 
 ROLE_PATH = Qt.UserRole
 ROLE_SUB = Qt.UserRole + 1
@@ -56,9 +56,13 @@ def places():
 
 class SideDelegate(QStyledItemDelegate):
     def sizeHint(self, opt, index):
+        if not index.data(ROLE_ICON):
+            return QSize(200, 12)
         return QSize(200, 42 if index.data(ROLE_SUB) else 32)
 
     def paint(self, p: QPainter, opt, index):
+        if not index.data(ROLE_ICON):
+            return              # a spacer row
         p.save()
         p.setRenderHint(QPainter.Antialiasing)
         r = QRectF(opt.rect).adjusted(8, 1, -8, -1)
@@ -152,8 +156,106 @@ class SideList(QListWidget):
         self.setFixedHeight(h)
 
 
+class ToolsPopup(QFrame):
+    """The tools (Overview, Clean Up, Duplicates …) in a small panel that unfolds upwards from the Tools row."""
+
+    picked = Signal(int)
+
+    def __init__(self, window):
+        super().__init__(window)
+        self.setObjectName("ToolsPopup")
+        self.setStyleSheet(f"QFrame#ToolsPopup {{ background: {theme.CARD2}; border: 1px solid {theme.BORDER2}; "
+                           f"border-radius: 11px; }}")
+        self.list = SideList()
+        self.list.setFocusPolicy(Qt.StrongFocus)
+        for idx, title, ic, hint in TOOLS:
+            it = QListWidgetItem(title)
+            it.setData(ROLE_PATH, idx)
+            it.setData(ROLE_ICON, ic)
+            it.setData(ROLE_HINT, hint)
+            self.list.addItem(it)
+        self.list.fit()
+        self.list.itemClicked.connect(self._pick)
+        self.list.itemActivated.connect(self._pick)
+        head = label("TOOLS", "SectionLabel")
+        head.setContentsMargins(14, 0, 0, 0)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 9, 0, 6)
+        lay.setSpacing(4)
+        lay.addWidget(head)
+        lay.addWidget(self.list)
+        self.anim = QPropertyAnimation(self, b"geometry", self)
+        self.anim.setDuration(150)
+        self.anim.setEasingCurve(QEasingCurve.OutCubic)
+        self.hide()
+
+    def set_active(self, idx):
+        for i in range(self.list.count()):
+            it = self.list.item(i)
+            it.setData(ROLE_ACTIVE, it.data(ROLE_PATH) == idx)
+            if it.data(ROLE_PATH) == idx:
+                self.list.setCurrentRow(i)
+        self.list.viewport().update()
+
+    def open_above(self, anchor: QWidget):
+        win = self.parentWidget()
+        top_left = anchor.mapTo(win, anchor.rect().topLeft())
+        w = anchor.width()
+        h = self.sizeHint().height()
+        bottom = top_left.y() - 4
+        end = QRect(top_left.x(), bottom - h, w, h)
+        self.anim.stop()
+        self.anim.setStartValue(QRect(end.x(), bottom - 1, w, 1))
+        self.anim.setEndValue(end)
+        self.setGeometry(QRect(end.x(), bottom - 1, w, 1))
+        self.show()
+        self.raise_()
+        self.anim.start()
+        self.list.setFocus()
+        if self.list.currentRow() < 0:
+            self.list.setCurrentRow(0)
+        from PySide6.QtWidgets import QApplication
+        QApplication.instance().installEventFilter(self)
+
+    def close_popup(self):
+        from PySide6.QtWidgets import QApplication
+        QApplication.instance().removeEventFilter(self)
+        self.anim.stop()
+        self.hide()
+        self.closed()
+
+    def closed(self):   # replaced by the sidebar
+        pass
+
+    def _pick(self, it):
+        idx = it.data(ROLE_PATH)
+        self.close_popup()
+        self.picked.emit(idx)
+
+    def eventFilter(self, obj, e):
+        t = e.type()
+        if t == QEvent.MouseButtonPress and self.isVisible():
+            gp = e.globalPosition().toPoint()
+            if not self.rect().contains(self.mapFromGlobal(gp)) and not self._on_anchor(gp):
+                self.close_popup()
+        elif t == QEvent.KeyPress and self.isVisible() and e.key() == Qt.Key_Escape:
+            self.close_popup()
+            return True
+        elif t == QEvent.KeyPress and self.isVisible() and e.text() in tuple("123456") and not e.modifiers():
+            it = self.list.item(int(e.text()) - 1)
+            if it is not None:
+                self._pick(it)
+            return True
+        return False
+
+    def _on_anchor(self, gp):
+        a = getattr(self, "anchor", None)
+        return a is not None and a.rect().contains(a.mapFromGlobal(gp))
+
+
 class Sidebar(QFrame):
     placeActivated = Signal(str)
+    recentMenu = Signal(str, object)            # path, global position
     deviceActivated = Signal(str, str)          # device path, mount point ("" if not mounted)
     deviceAction = Signal(str, str)             # action ("unmount" | "eject"), device path
     viewActivated = Signal(int)
@@ -185,15 +287,33 @@ class Sidebar(QFrame):
         self.places.fit()
         self.places.itemClicked.connect(lambda it: self.placeActivated.emit(it.data(ROLE_PATH)))
 
-        self.tools = SideList()
-        for idx, title, ic, hint in TOOLS:
-            it = QListWidgetItem(title)
-            it.setData(ROLE_PATH, idx)
-            it.setData(ROLE_ICON, ic)
-            it.setData(ROLE_HINT, hint)
-            self.tools.addItem(it)
-        self.tools.fit()
-        self.tools.itemClicked.connect(lambda it: self.viewActivated.emit(it.data(ROLE_PATH)))
+        # recent folders (the most important ones, see state.History)
+        self.recent = SideList()
+        self.recent.itemClicked.connect(lambda it: self.placeActivated.emit(it.data(ROLE_PATH)))
+        self.recent.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.recent.customContextMenuRequested.connect(self._recent_menu)
+        self.recent_section = self._section("RECENT")
+
+        # tools: a row that unfolds a popup upwards
+        self.tools_popup: ToolsPopup | None = None
+        self._active_view = 0
+        self.tools_btn = ClickRow()
+        self.tools_btn.setToolTip("Clean Up, Duplicates, Large & Unused, Sort Downloads, Virus Scan  (keys 1–6)")
+        tl = QHBoxLayout(self.tools_btn)
+        tl.setContentsMargins(10, 4, 10, 4)
+        self.tools_icon = QLabel()
+        self.tools_icon.setPixmap(icons.pixmap("grid", theme.TEXT2, 18))
+        self.tools_title = QLabel("Tools")
+        self.tools_title.setStyleSheet("font-weight: 600;")
+        self.tools_sub = label("Clean up, duplicates …", "Faint")
+        self.tools_arrow = QLabel()
+        self._set_arrow(False)
+        for w in (self.tools_icon, self.tools_title, self.tools_sub, self.tools_arrow):
+            w.setAttribute(Qt.WA_TransparentForMouseEvents)
+        tl.addWidget(self.tools_icon)
+        tl.addLayout(vbox(self.tools_title, self.tools_sub, spacing=0), 1)
+        tl.addWidget(self.tools_arrow)
+        self.tools_btn.clicked.connect(self.toggle_tools)
 
         self.pile_btn = ClickRow()
         pl = QHBoxLayout(self.pile_btn)
@@ -242,14 +362,14 @@ class Sidebar(QFrame):
         bl.addWidget(self._section("LOCATIONS"))
         bl.addWidget(self.places)
         bl.addSpacing(6)
+        bl.addWidget(self.recent_section)
+        bl.addWidget(self.recent)
+        bl.addSpacing(6)
         bl.addWidget(self.dev_section)
         bl.addWidget(self.devices)
         bl.addSpacing(6)
         bl.addWidget(self._section("NETWORK"))
         bl.addWidget(self.network)
-        bl.addSpacing(6)
-        bl.addWidget(self._section("TOOLS"))
-        bl.addWidget(self.tools)
         bl.addStretch(1)
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
@@ -259,10 +379,12 @@ class Sidebar(QFrame):
         scroll.setWidget(body)
         lay.addWidget(scroll, 1)
         self.set_drives([])
+        self.set_recent([])
         line = QFrame()
         line.setFixedHeight(1)
         line.setStyleSheet(f"background: {theme.BORDER};")
         lay.addWidget(line)
+        lay.addWidget(self.tools_btn)
         lay.addWidget(self.pile_btn)
         lay.addWidget(hint)
 
@@ -299,13 +421,63 @@ class Sidebar(QFrame):
         self.places.viewport().update()
 
     def set_active_view(self, idx: int):
+        self._active_view = idx
         self.network.item(0).setData(ROLE_ACTIVE, idx == 7)
         self.network.viewport().update()
-        for i in range(self.tools.count()):
-            it = self.tools.item(i)
-            it.setData(ROLE_ACTIVE, it.data(ROLE_PATH) == idx)
-        self.tools.clearSelection()
-        self.tools.viewport().update()
+        tool = next((t for t in TOOLS if t[0] == idx and idx != 0), None)
+        self.tools_sub.setText(tool[1] if tool else "Clean up, duplicates …")
+        self.tools_title.setStyleSheet("font-weight: 600;" + (f" color: {theme.ACCENT};" if tool else ""))
+        self.tools_icon.setPixmap(icons.pixmap(tool[2] if tool else "grid", theme.ACCENT if tool else theme.TEXT2, 18))
+        if self.tools_popup is not None:
+            self.tools_popup.set_active(idx)
+
+    # ------------------------------------------------------------ tools popup
+    def _set_arrow(self, open_: bool):
+        pm = icons.pixmap("up", theme.TEXT2, 14)
+        if open_:
+            pm = pm.transformed(QTransform().rotate(180))
+        self.tools_arrow.setPixmap(pm)
+
+    def toggle_tools(self):
+        if self.tools_popup is not None and self.tools_popup.isVisible():
+            self.tools_popup.close_popup()
+            return
+        if self.tools_popup is None:
+            self.tools_popup = ToolsPopup(self.window())
+            self.tools_popup.anchor = self.tools_btn
+            self.tools_popup.picked.connect(self.viewActivated.emit)
+            self.tools_popup.closed = lambda: self._set_arrow(False)
+        self.tools_popup.set_active(self._active_view)
+        self._set_arrow(True)
+        self.tools_popup.open_above(self.tools_btn)
+
+    def tools_open(self) -> bool:
+        return self.tools_popup is not None and self.tools_popup.isVisible()
+
+    # ------------------------------------------------------------ recent folders
+    def set_recent(self, paths):
+        self.recent.clear()
+        for p in paths[:RECENT_SHOWN]:
+            it = QListWidgetItem(os.path.basename(p.rstrip("/")) or p)
+            it.setData(ROLE_PATH, p)
+            it.setData(ROLE_ICON, "clock")
+            it.setData(ROLE_SUB, fmt.home_short(os.path.dirname(p.rstrip("/"))))
+            it.setToolTip(p)
+            self.recent.addItem(it)
+        self.recent.fit()
+        self.recent.setVisible(bool(paths))
+        self.recent_section.setVisible(bool(paths))
+
+    def _recent_menu(self, pos):
+        it = self.recent.itemAt(pos)
+        if it is not None:
+            self.recentMenu.emit(it.data(ROLE_PATH), self.recent.viewport().mapToGlobal(pos))
+
+    def set_active_recent(self, path):
+        for i in range(self.recent.count()):
+            it = self.recent.item(i)
+            it.setData(ROLE_ACTIVE, it.data(ROLE_PATH) == path)
+        self.recent.viewport().update()
 
     def set_pile(self, count: int, total: int):
         self.pile_sub.setText("No items marked" if not count else f"{count} items · {fmt.size(total)}")

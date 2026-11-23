@@ -474,6 +474,7 @@ class ExplorerPage(QWidget):
             self.main.inspect(node)
         self.update_archive_bar()
         self.main.request_git(node)
+        self.main.note_visit(node)
         self.main.update_nav_buttons()
 
     def reload(self):
@@ -543,7 +544,7 @@ class ExplorerPage(QWidget):
 
     def handle_key(self, key, mods, text) -> bool:
         if key == Qt.Key_Escape and self.main.ws is not None and self.main.ws.task is not None \
-                and not self.model.cut and not self.table.multi():   # marks and a cut are cleared first
+                and not self.model.cut and not self.table.marking():   # marks and a cut are cleared first
             self.main.cancel_scan()
             return True
         if key in (Qt.Key_Backspace,) or text == "h" or (key == Qt.Key_Left and not mods):

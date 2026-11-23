@@ -71,7 +71,7 @@ class OpRow(QFrame):
 
 
 class OpsPanel(QWidget):
-    """Stack of running operations in the bottom right corner of the window."""
+    """Stack of running operations in the bottom right corner of the window (every window shows all of them)."""
 
     def __init__(self, parent):
         super().__init__(parent)
@@ -84,9 +84,17 @@ class OpsPanel(QWidget):
         self.lay.setSpacing(0)
         self.rows: list[OpRow] = []
         self.hide()
+        from .state import hub
+        hub().op_added.connect(self._show)
 
-    def add(self, title, task, icon="copy", determinate=True, unit="bytes") -> OpRow:
-        row = OpRow(self, title, task, icon, determinate, unit)
+    def add(self, title, task, icon="copy", determinate=True, unit="bytes"):
+        """Show an operation – in every open Atlas window, not just this one."""
+        from .state import hub
+        hub().op_added.emit(dict(title=title, task=task, icon=icon, determinate=determinate, unit=unit))
+
+    def _show(self, op: dict) -> OpRow:
+        task = op["task"]
+        row = OpRow(self, op["title"], task, op["icon"], op["determinate"], op["unit"])
         self.rows.append(row)
         self.lay.addWidget(row)
         task.finished.connect(lambda r=row: self._remove(r))

@@ -76,3 +76,107 @@ class Pile(QObject):
 
     def __len__(self):
         return len(self.items)
+
+
+# ---------------------------------------------------------------------------- shared between windows
+_pile: Pile | None = None
+
+
+def shared_pile() -> Pile:
+    """One discard pile for every Atlas window."""
+    global _pile
+    if _pile is None:
+        _pile = Pile()
+    return _pile
+
+
+class Hub(QObject):
+    """Signals that reach every window: operations started anywhere, the history changed."""
+    op_added = Signal(dict)          # {title, task, icon, determinate, unit}
+    history_changed = Signal()
+
+
+_hub: Hub | None = None
+
+
+def hub() -> Hub:
+    global _hub
+    if _hub is None:
+        _hub = Hub()
+    return _hub
+
+
+class History:
+    """Folders you've been to, ranked by "frecency": every visit adds to a score that halves every week, so a
+    folder you use a lot stays on top and one you went to once fades out. Passing through (leaving again within
+    a couple of seconds) doesn't count; opening a file in a folder counts double."""
+
+    HALF_LIFE = 7 * 24 * 3600
+    KEEP = 300
+
+    def __init__(self):
+        self.items: dict[str, list[float]] = {}     # path -> [score, last visit]
+        try:
+            raw = settings().value("history", "{}")
+            data = json.loads(raw) if isinstance(raw, str) else {}
+            self.items = {p: [float(v[0]), float(v[1])] for p, v in data.items()}
+        except (ValueError, TypeError, IndexError, KeyError):
+            self.items = {}
+
+    def _now_score(self, entry, now):
+        score, last = entry
+        return score * 0.5 ** (max(0.0, now - last) / self.HALF_LIFE)
+
+    def record(self, path: str, weight: float = 1.0):
+        import time
+        now = time.time()
+        e = self.items.get(path)
+        score = self._now_score(e, now) if e else 0.0
+        self.items[path] = [score + weight, now]
+        if len(self.items) > self.KEEP:
+            ranked = sorted(self.items, key=lambda p: self._now_score(self.items[p], now), reverse=True)
+            for p in ranked[self.KEEP:]:
+                self.items.pop(p, None)
+        self._save()
+
+    def remove(self, path: str):
+        if self.items.pop(path, None) is not None:
+            self._save()
+
+    def clear(self):
+        self.items.clear()
+        self._save()
+
+    def _save(self):
+        settings().setValue("history", json.dumps(self.items))
+        hub().history_changed.emit()
+
+    def top(self, n: int | None = None, exclude=()) -> list[str]:
+        """The most important folders first (only ones that still exist)."""
+        import time
+        now = time.time()
+        skip = set(exclude)
+        ranked = sorted(self.items, key=lambda p: self._now_score(self.items[p], now), reverse=True)
+        out = []
+        for p in ranked:
+            if p in skip or not os.path.isdir(p):
+                continue
+            out.append(p)
+            if n is not None and len(out) >= n:
+                break
+        return out
+
+    def recent(self, n: int | None = None) -> list[str]:
+        """Most recently visited first."""
+        ranked = sorted(self.items, key=lambda p: self.items[p][1], reverse=True)
+        return [p for p in ranked if os.path.isdir(p)][:n]
+
+
+_history: History | None = None
+
+
+def history() -> History:
+    global _history
+    if _history is None:
+        _history = History()
+    return _history

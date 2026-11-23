@@ -25,7 +25,7 @@ from .inspector import Inspector
 from .pages import CleanupPage, DuplicatesPage, LargeOldPage, NetworkPage, OrganizerPage, PilePage, VirusPage
 from .sidebar import Sidebar
 from .tabs import Tab, TabStrip
-from .state import Pile, settings
+from .state import history, hub, settings, shared_pile
 from .widgets import Toast, button, icon_button, label, run_task, Spinner
 
 VIEW_NAMES = ["Overview", "Clean Up", "Duplicates", "Large & Unused", "Sort Downloads", "Virus Scan", "Discard Pile",
@@ -118,13 +118,28 @@ def is_text_input(w) -> bool:
     return False
 
 
+WINDOWS: list = []   # every open Atlas window (they all live in one process)
+
+
+def active_window():
+    """The window that was used last (for requests from other apps)."""
+    act = QApplication.activeWindow()
+    for w in WINDOWS:
+        if w is act:
+            return w
+    return WINDOWS[-1] if WINDOWS else None
+
+
 class MainWindow(QMainWindow):
-    def __init__(self, start_path=None):
+    def __init__(self, start_path=None, restore=True):
         super().__init__()
         self.setWindowTitle("Atlas")
         self.resize(1440, 900)
+        self.setAttribute(Qt.WA_DeleteOnClose, False)
+        self.primary = not WINDOWS   # the first window keeps the saved tabs and runs auto-sort
+        WINDOWS.append(self)
         self.settings = settings()
-        self.pile = Pile()
+        self.pile = shared_pile()
         self.workspaces: dict[str, Workspace] = {}
         self.session_refreshed: set[str] = set()   # locations rescanned since Atlas started
         self.ws: Workspace | None = None
@@ -148,6 +163,9 @@ class MainWindow(QMainWindow):
         self.sidebar.deviceActivated.connect(self.open_device)
         self.sidebar.deviceAction.connect(self.device_action)
         self.sidebar.devices.ejectClicked.connect(self._eject_item)
+        self.sidebar.recentMenu.connect(self._recent_menu)
+        hub().history_changed.connect(self._refresh_recent)
+        self._visit_timer = QTimer(self, singleShot=True, interval=2000, timeout=self._count_visit)
         self._drive_sig = None
         self.refresh_drives()
         self.drive_timer = QTimer(self, interval=4000, timeout=self.refresh_drives)
@@ -276,9 +294,7 @@ class MainWindow(QMainWindow):
         self.settings_view.changed.connect(self.apply_setting)
         self._setup_dnd()
         self._setup_pane()
-        # the name column has its own delegate (selection gutter), the inline rename editor comes from it
-        self.explorer.table.itemDelegateForColumn(self.explorer.model.columns.index("name")).closeEditor.connect(
-            self._name_editor_closed)
+        self.explorer.table.itemDelegate().closeEditor.connect(self._name_editor_closed)
 
         # restore toggles
         self.inspector_on = self.settings.value("inspector", True, type=bool)
@@ -302,8 +318,10 @@ class MainWindow(QMainWindow):
         self.set_autosort(self.settings.value("sort/auto", False, type=bool), quiet=True)
 
         self.switch_view(0)
-        self._restore_tabs(start_path)
-        run_task(lambda **_: archives.clear_cache())
+        self._refresh_recent()
+        self._restore_tabs(start_path, restore)
+        if self.primary:
+            run_task(lambda **_: archives.clear_cache())
 
     # ================================================================== scanning (one workspace per location)
     MAX_WORKSPACES = 5
@@ -1169,6 +1187,9 @@ class MainWindow(QMainWindow):
 
     def open_paths(self, paths):
         virtual = [p for p in paths if self.archive_of(p) is not None]
+        for d in {os.path.dirname(p) for p in paths if p not in virtual}:
+            if os.path.isdir(d):
+                history().record(d, 1.0)   # opening something here makes the folder count more
         for p in [p for p in paths if p not in virtual][:10]:
             fileops.open_default(p)
         if virtual:
@@ -1310,7 +1331,7 @@ class MainWindow(QMainWindow):
         return best
 
     def overlay_open(self) -> bool:
-        return (self.palette.isVisible() or self.open_with.isVisible() or self.settings_view.isVisible()
+        return (self.sidebar.tools_open() or self.palette.isVisible() or self.open_with.isVisible() or self.settings_view.isVisible()
                 or self.batch_rename.isVisible() or self.git_panel.isVisible())
 
     def show_settings(self):
@@ -1899,10 +1920,10 @@ class MainWindow(QMainWindow):
         return {keep: "keep_both", repl: "replace", skip: "skip"}.get(b)
 
     # ================================================================== tabs
-    def _restore_tabs(self, start_path=None):
+    def _restore_tabs(self, start_path=None, restore=True):
         import json
         tabs = []
-        if self.settings.value("restore_tabs", True, type=bool):
+        if restore and self.settings.value("restore_tabs", True, type=bool):
             try:
                 tabs = [Tab.from_dict(d) for d in json.loads(self.settings.value("tabs", "[]") or "[]")]
             except (ValueError, TypeError, AttributeError):
@@ -1938,6 +1959,8 @@ class MainWindow(QMainWindow):
     def _save_tabs(self):
         import json
         self._save_tab()
+        if not self.primary:
+            return   # only the first window's tabs come back on the next start
         self.settings.setValue("tabs", json.dumps([t.to_dict() for t in self.tabs]))
         self.settings.setValue("tab_index", self.tab_i)
 
@@ -2422,7 +2445,8 @@ class MainWindow(QMainWindow):
         bg = lambda p: self.new_tab(p, switch=False)  # noqa: E731
         self._dnd += [MiddleClick(ex.table.viewport(), table_path, bg), MiddleClick(tm, tm_path, bg),
                       MiddleClick(self.sidebar.places.viewport(), side_path(self.sidebar.places), bg),
-                      MiddleClick(self.sidebar.devices.viewport(), side_path(self.sidebar.devices), bg)]
+                      MiddleClick(self.sidebar.devices.viewport(), side_path(self.sidebar.devices), bg),
+                      MiddleClick(self.sidebar.recent.viewport(), side_path(self.sidebar.recent), bg)]
         self._dnd.append(dnd.FileDropTarget(tm, tm_dest, self.transfer_paths))
 
     # ================================================================== context menu
@@ -2466,9 +2490,11 @@ class MainWindow(QMainWindow):
         if n.is_dir and explorer and not many:
             m.addAction(icons.icon("zoom"), "Open Folder\tEnter", lambda: self.goto_node(n))
             m.addAction(icons.icon("plus"), "Open in New Tab\tMiddle-click", lambda: self.new_tab(paths[0]))
+            m.addAction(icons.icon("sidebar"), "Open in New Window", lambda: self.new_window(paths[0]))
         elif n.is_dir:
             m.addAction(icons.icon("folder"), "Open in Atlas\tEnter", lambda: self.goto_path(paths[0]))
             m.addAction(icons.icon("plus"), "Open in New Tab", lambda: self.new_tab(paths[0]))
+            m.addAction(icons.icon("sidebar"), "Open in New Window", lambda: self.new_window(paths[0]))
         else:
             ic = (openwith.app_icon(default.icon) if default else None) or icons.icon("open")
             key = "O" if is_arc else "Enter"
@@ -2567,7 +2593,7 @@ class MainWindow(QMainWindow):
             self.toast("Auto-sort disabled", "info")
 
     def _autosort(self):
-        if not self.settings.value("sort/auto", False, type=bool):
+        if not self.primary or not self.settings.value("sort/auto", False, type=bool):
             return
         moves = self.org_page.current_plan(min_age=40)
         if moves:
@@ -2592,9 +2618,16 @@ class MainWindow(QMainWindow):
             Command("Scan Downloads for Viruses", "shield", lambda: (self.switch_view(5), self.virus_page.start()),
                     "", "malware antivirus"),
             Command("Discard Pile", "pile", lambda: self.switch_view(6), "7", "delete marked"),
+            Command("Tools …", "grid", self.sidebar.toggle_tools, "", "tools menu clean duplicates virus popup"),
             Command("Network", "globe", lambda: self.switch_view(7), "8", "smb sftp server share connect"),
             Command("Rescan", "refresh", self.rescan, "Ctrl R", "refresh reload"),
             Command("New Tab", "plus", lambda: self.new_tab(), "Ctrl T", "tab open duplicate"),
+            Command("New Window", "sidebar", lambda: self.new_window(), "Ctrl Alt N", "window another second"),
+            *([Command("Clear Recent Folders", "trash", self.clear_recent, "", "history forget")]
+              if history().items else []),
+            *[Command(os.path.basename(p.rstrip("/")) or p, "clock", lambda p=p: self.goto_path(p, prefer_root=True),
+                      fmt.home_short(os.path.dirname(p)), "recent history last visited " + p, "Recent")
+              for p in history().recent(12)],
             *([Command("Close Tab", "x", self.close_tab, "Ctrl W", "tab")] if len(self.tabs) > 1 else []),
             *([Command("Reopen Closed Tab", "left", self.reopen_closed_tab, "Ctrl Shift T", "tab undo")]
               if self.closed_tabs else []),
@@ -2668,6 +2701,9 @@ class MainWindow(QMainWindow):
             isinstance(fw.parentWidget().parentWidget(), QAbstractItemView)
 
         # --- shortcuts that work everywhere (even while typing in a filter)
+        if ctrl and alt and not shift and key == Qt.Key_N:
+            self.new_window()
+            return True
         if ctrl and not alt:
             if key in (Qt.Key_Return, Qt.Key_Enter):
                 self.open_with_selected()
@@ -2753,7 +2789,7 @@ class MainWindow(QMainWindow):
             if fw is self.pane.table and self.pane.handle_key(key, mods, text):
                 return True
             if fw is self.pane.table and key == Qt.Key_Escape:
-                if self.pane.table.multi():
+                if self.pane.table.marking():
                     self.pane.table.clear_marks()
                 else:
                     self.cancel_cut()
@@ -2808,7 +2844,7 @@ class MainWindow(QMainWindow):
             if self.quicklook.isVisible():
                 self.quicklook.close()
                 return True
-            if NodeTableModel.cut and not (isinstance(fw, FileTable) and fw.multi()):
+            if NodeTableModel.cut and not (isinstance(fw, FileTable) and fw.marking()):
                 return self.cancel_cut()   # marks are cleared first (by the table), then the cut
             return False
 
@@ -2918,7 +2954,8 @@ class MainWindow(QMainWindow):
         v.scrollTo(ix)
 
     def closeEvent(self, e):
-        if self.ops.running() and not self.confirm("Operations still running",
+        others = [w for w in WINDOWS if w is not self]
+        if self.ops.running() and not others and not self.confirm("Operations still running",
                                                    f"{self.ops.running()} copy/extract operation(s) are still running. "
                                                    "Quit and cancel them? Unfinished files are removed.", "Quit"):
             e.ignore()
@@ -2928,4 +2965,57 @@ class MainWindow(QMainWindow):
             w.task.cancel()
         for w in self.refreshing_workspaces():
             w.refresh_task.cancel()
+        if self in WINDOWS:
+            WINDOWS.remove(self)
+        if self.primary and others:
+            others[0].primary = True          # it keeps the tabs and auto-sort from now on
+            others[0]._save_tabs()
+            others[0].set_autosort(others[0].settings.value("sort/auto", False, type=bool), quiet=True)
         super().closeEvent(e)
+
+    # ================================================================== windows
+    def new_window(self, path: str | None = None):
+        """Another Atlas window (Ctrl+Alt+N) – at `path`, or where this one is."""
+        if path is None and self.explorer.node is not None and self.current_view == 0:
+            path = self.explorer.node.path()
+        w = MainWindow(path or os.path.expanduser("~"), restore=False)
+        w.resize(self.size())
+        w.show()
+        return w
+
+    # ================================================================== recent folders
+    def note_visit(self, node):
+        """A folder is shown: it counts as visited if you stay a moment (passing through doesn't count)."""
+        if node is None or (self.ws is not None and self.ws.archive):
+            return
+        self._visit_path = node.path()
+        self._visit_timer.start()
+        self.sidebar.set_active_recent(self._visit_path)
+
+    def _count_visit(self):
+        p = getattr(self, "_visit_path", None)
+        if p and self.explorer.node is not None and self.explorer.node.path() == p and os.path.isdir(p):
+            history().record(p)
+
+    def _recent_exclude(self):
+        from .sidebar import places
+        return {"/", os.path.expanduser("~")} | {pl[1] for pl in places()}
+
+    def _refresh_recent(self):
+        self.sidebar.set_recent(history().top(5, exclude=self._recent_exclude()))
+        if self.explorer.node is not None:
+            self.sidebar.set_active_recent(self.explorer.node.path())
+
+    def _recent_menu(self, path, gpos):
+        m = QMenu(self)
+        m.addAction(icons.icon("folder"), "Open", lambda: self.goto_path(path, prefer_root=True))
+        m.addAction(icons.icon("plus"), "Open in New Tab", lambda: self.new_tab(path))
+        m.addAction(icons.icon("sidebar"), "Open in New Window", lambda: self.new_window(path))
+        m.addSeparator()
+        m.addAction(icons.icon("x"), "Remove from Recent", lambda: history().remove(path))
+        m.addAction(icons.icon("trash"), "Clear Recent Folders", self.clear_recent)
+        m.exec(gpos)
+
+    def clear_recent(self):
+        history().clear()
+        self.toast("Recent folders cleared", "info", ms=1800)

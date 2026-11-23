@@ -1,10 +1,11 @@
 """Atlas – a keyboard-driven file manager with disk map, cleanup tools and malware scan.
 
 Usage:
-    python3 -m atlas [PATH|URI]         open Atlas (reuses a running window), optionally at PATH
+    python3 -m atlas [PATH|URI]         open an Atlas window (in the running Atlas, if there is one), optionally at PATH
     python3 -m atlas --sort-downloads   sort the Downloads folder once and exit (for cron/systemd timers)
     python3 -m atlas --install          add Atlas to the app launcher
     python3 -m atlas --make-default     make Atlas the default file manager (folders + "show in folder")
+    python3 -m atlas --portal           run the file picker for other apps (started by D-Bus, see portal.py)
 """
 import os
 import sys
@@ -36,6 +37,10 @@ def main():
         print("Atlas is now the default file manager:", ", ".join(integration.make_default()))
         return 0
 
+    if args and args[0] == "--portal":
+        from .portal import main as portal_main
+        return portal_main()
+
     paths = [a for a in args if not a.startswith("--")]
 
     from PySide6.QtCore import Qt
@@ -51,20 +56,40 @@ def main():
     app.setOrganizationName("atlas-files")
     app.setDesktopFileName(ipc.APP_ID)
 
-    # Already running? Hand over the request and bring that window to the front.
-    if ipc.send_to_running({"open": target}):
-        ipc.focus_window()
+    # Already running? It opens another window (all windows live in one process, so they share
+    # the discard pile, the history and the progress of copies).
+    if ipc.send_to_running({"open": target, "new_window": True}):
         return 0
 
     from .ui import icons, theme
     theme.setup(app)
     app.setWindowIcon(icons.app_icon())
 
-    from .ui.mainwindow import MainWindow
+    from .ui.mainwindow import MainWindow, active_window
+
+    def route(msg):
+        if msg.get("new_window"):
+            w = MainWindow(msg.get("open"), restore=False)
+            last = active_window()
+            if last is not None and last is not w:
+                w.resize(last.size())
+            w.show()
+            w.raise_()
+            w.activateWindow()
+            return
+        w = active_window()
+        if w is not None:
+            w.handle_request(msg)       # "show in folder" from other apps: a tab in the window used last
+
     win = MainWindow(target)
+    from .core import integration
+    try:
+        integration.refresh_paths()     # Atlas may have been moved: keep the launcher and D-Bus files pointing here
+    except OSError:
+        pass
     server = ipc.IpcServer(app)
-    server.request.connect(win.handle_request)
-    ipc.register_dbus(win.handle_request)
+    server.request.connect(route)
+    ipc.register_dbus(route)
     win.show()
     code = app.exec()
     from .ui.widgets import shutdown

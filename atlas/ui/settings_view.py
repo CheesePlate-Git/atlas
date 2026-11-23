@@ -102,17 +102,25 @@ class SettingsView(QWidget):
                                  "Open folders, “Show in folder” from browsers and other apps, and Super+Shift+F with Atlas.",
                                  self.fm_btn))
         lay.addWidget(self.fm_status)
+        self.pk_btn = QPushButton()
+        self.pk_btn.setCursor(Qt.PointingHandCursor)
+        self.pk_btn.setFixedWidth(170)
+        self.pk_btn.clicked.connect(self._toggle_picker)
+        lay.addWidget(SettingRow("File picker for other apps",
+                                 "“Open File”, “Save As” and “Select Folder” in other apps (Claude, browsers, "
+                                 "Electron and Flatpak apps …) show a small Atlas window.", self.pk_btn))
         lay.addStretch(1)
-        self.controls = list(self.switches.values()) + [self.fm_btn]
+        self.controls = list(self.switches.values()) + [self.fm_btn, self.pk_btn]
 
     def open(self):
         from PySide6.QtWidgets import QApplication
         self._prev_focus = QApplication.focusWidget()
         self.sync()
         self._update_fm()
+        self._update_picker()
         self.setGeometry(self.main.rect())
         w = min(600, self.width() - 80)
-        h = min(560, self.height() - 100)
+        h = min(660, self.height() - 100)
         self.frame.setGeometry((self.width() - w) // 2, 60, w, h)
         self.show()
         self.raise_()
@@ -134,6 +142,25 @@ class SettingsView(QWidget):
             fade = QGraphicsOpacityEffect(sub)
             fade.setOpacity(0.4)
             sub.setGraphicsEffect(fade)
+
+    def _update_picker(self):
+        on = integration.picker_enabled()
+        self.pk_btn.setText("Use standard picker" if on else "Use Atlas")
+        self.pk_btn.setProperty("variant", None if on else "primary")
+        self.pk_btn.style().unpolish(self.pk_btn)
+        self.pk_btn.style().polish(self.pk_btn)
+
+    def _toggle_picker(self):
+        try:
+            if integration.picker_enabled():
+                integration.disable_picker()
+                self.main.toast("Other apps use their standard file picker again", "info")
+            else:
+                integration.enable_picker()
+                self.main.toast("Other apps now pick files and folders with Atlas", "ok")
+        except OSError as e:
+            self.main.toast(f"Couldn't change the file picker: {e.strerror or e}", "error")
+        self._update_picker()
 
     def _update_fm(self):
         if integration.is_default():

@@ -14,8 +14,18 @@ Built with Python 3 + PySide6 (Qt 6). No other dependencies.
 ./install-desktop-entry.sh --make-default  # make Atlas your default file manager
 ```
 
-Only one Atlas window runs at a time: launching again (Super+Shift+F, opening a folder from another app,
-"Show in folder" in a browser via `org.freedesktop.FileManager1`) jumps to that window.
+Launching Atlas again (or `Ctrl+Alt+N`, or right-click a folder → *Open in New Window*) opens another window.
+All windows run in one process: a copy started in one window shows its progress bar in every window, and they
+share the discard pile and the recent folders. "Show in folder" from other apps (via
+`org.freedesktop.FileManager1`) opens a tab in the window you used last. The first window's tabs come back
+on the next start.
+
+**File picker for other apps**: Settings → *File picker for other apps* → *Use Atlas*. From then on “Open
+File”, “Save As” and “Select Folder” in apps that use the desktop portal (Chromium/Electron apps like Claude,
+Firefox, Flatpaks, Qt apps with the portal theme) open a small Atlas window instead of the GTK dialog – places
+and your recent folders on the left, `Enter` opens a folder or picks, `Backspace` goes up, `/` filters, `Ctrl+L`
+types a path, `.` shows hidden files, `Esc` cancels. It is an `xdg-desktop-portal` FileChooser backend
+(`atlas.sh --portal`, started by D-Bus when needed); *Use standard picker* switches back.
 
 ## Views (keys 1–8)
 
@@ -29,6 +39,12 @@ Only one Atlas window runs at a time: launching again (Super+Shift+F, opening a 
 | 6 | Virus Scan | Built-in heuristics + EICAR signature; uses ClamAV automatically if installed; quarantine with restore |
 | 7 | Discard Pile | Everything marked with `x` anywhere – review, then trash or delete together |
 | 8 | Network | Mounted network shares, file servers found on the LAN, connect via `smb://` / `sftp://` (needs `gvfs gvfs-smb` or `sshfs`) |
+
+Keys `1`–`8` switch views; in the sidebar the tools sit in the *Tools* row above the discard pile, which
+unfolds a small panel upwards. **Recent** in the sidebar shows the five folders that matter most to you right
+now: every visit counts (passing through in under two seconds doesn't), opening a file in a folder counts
+extra, and the score halves every week – so folders you use a lot stay on top and one-off visits fade out.
+`Ctrl+K` lists the latest ones in order; right-click one to remove it or clear the list.
 
 The sidebar also lists drives (USB disks, extra partitions): click to mount and open, the ⏏ button (or the
 Eject button in the header, or Ctrl+K → "Eject …") unmounts them.
@@ -53,14 +69,13 @@ trash) or *Skip*.
 digits), `{date}`, `{parent}`, find & replace (optionally regex), case and a new extension – with a live preview
 that flags clashes. `Ctrl+Z` undoes the whole batch.
 
-**Selecting several items**: every list has a small margin left of the names with a check circle – click it
-to mark or unmark a row without losing the others, drag in it (or in the empty space below the rows) to lasso
-a range; lassoing adds to what's marked, starting on a marked row unmarks. `Shift+↑/↓` marks, and when you let go
-of Shift the marks stay: the arrows then only move the cursor (a blue ring) and the next `Shift+↑/↓` marks
-another range on top. `Insert` marks the row under the cursor and moves on, `Ctrl+Space` toggles it, `Ctrl+Click`
-works as usual, and tapping `Shift` on its own while the mouse is over a row marks that row too (tap
-again to unmark). While more than one item is marked a bar shows the count and size with *All*, *Invert* and
-*Clear*; `Esc` clears back to the row under the cursor.
+**Selecting several items** works with the keyboard: `Shift+↑/↓` marks, and when you let go of Shift the
+marks stay – the arrows then only move the cursor (a blue ring) and the next `Shift+↑/↓` marks another range
+on top. Tapping `Shift` on its own marks the row under the cursor (or the row under the mouse, if you just moved
+it there) – it stays marked when you move on; tap again to unmark. `Insert` marks and moves on, `Ctrl+Space`
+toggles, `Ctrl+Click` works as usual. A bar shows the count and size with *All*, *Invert* and *Clear*; `Esc`
+clears back to the row under the cursor. The mouse drags files: press on any of the marked rows and all of them
+go along – into the other side of the dual view, another Atlas window or another app.
 
 **Git**: inside a repository the list gets a *Git* column (M modified, A added, U untracked, D deleted,
 R renamed, C conflict, • folder contains changes) and the header shows the branch with ahead/behind and the

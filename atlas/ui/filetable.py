@@ -1,26 +1,23 @@
-"""File list table with comfortable multi-selection.
+"""File list table with comfortable keyboard multi-selection.
 
-* A narrow margin left of the names (the "gutter") shows a check circle: click it to mark or unmark a row
-  without losing the others, drag in it (or in the empty space below the rows) to lasso a range. Lassoing
-  always adds to what is marked already, starting on a marked row unmarks instead.
 * Shift+↑/↓ marks, releasing Shift keeps the marks: the arrows then only move the cursor (a ring around the
   row) and Shift+arrows marks the next range on top. Insert marks the row under the cursor and moves on,
   Ctrl+Space toggles it, Esc clears back to the row under the cursor.
-* Tapping Shift on its own while the mouse is over a row marks it too (tap again to unmark).
+* Tapping Shift on its own marks a row too (tap again to unmark): the row under the mouse when the mouse was
+  moved over the list last, otherwise the row under the cursor. A marked row stays marked when you move on
+  with the arrows, even if it's the only one.
+* The mouse drags files: pressing on one of several marked rows drags all of them.
 """
 from __future__ import annotations
 
 import time
 
-from PySide6.QtCore import QEvent, QObject, QItemSelection, QItemSelectionModel, QPersistentModelIndex, QPoint, QRect, QRectF, Qt, QTimer
-from PySide6.QtGui import QColor, QCursor, QIcon, QPainter, QPalette, QPen, QPainterPath
-from PySide6.QtWidgets import (QAbstractItemView, QApplication, QLineEdit, QPlainTextEdit, QRubberBand, QStyle,
-                               QStyledItemDelegate, QTableView, QTextEdit, QWidget)
+from PySide6.QtCore import QEvent, QObject, QItemSelection, QItemSelectionModel, QPersistentModelIndex, QPoint, QRectF, Qt
+from PySide6.QtGui import QColor, QCursor, QPainter, QPen
+from PySide6.QtWidgets import QAbstractItemView, QApplication, QLineEdit, QPlainTextEdit, QTableView, QTextEdit, QWidget
 
 from . import theme
-from .models import CUT_ROLE, NODE_ROLE, is_hidden
-
-GUTTER = 24
+from .models import NODE_ROLE, is_hidden
 
 _NAV = {
     Qt.Key_Up: QAbstractItemView.MoveUp,
@@ -34,7 +31,7 @@ _NAV = {
 
 class _ShiftTap(QObject):
     """App-wide: Shift pressed and released on its own (no other key, no click, quickly) marks the row under
-    the mouse in whichever FileTable it is over, whatever has the keyboard focus."""
+    the mouse in whichever FileTable it is over (if the mouse was moved there last), else the cursor row."""
     TAP = 0.45
 
     def __init__(self):
@@ -59,15 +56,18 @@ class _ShiftTap(QObject):
         return False
 
     def _tap(self):
-        if isinstance(QApplication.focusWidget(), (QLineEdit, QTextEdit, QPlainTextEdit)):
+        fw = QApplication.focusWidget()
+        if isinstance(fw, (QLineEdit, QTextEdit, QPlainTextEdit)):
             return   # typing (a capital letter is never a tap, but leave text fields alone entirely)
         if QApplication.mouseButtons() != Qt.NoButton:
             return
         w = QApplication.widgetAt(QCursor.pos())
         while w is not None and not isinstance(w, FileTable):
             w = w.parentWidget()
-        if w is not None and w.isVisible():
+        if w is not None and w.isVisible() and w._mouse_recent:
             w.tap_hover(w.viewport().mapFromGlobal(QCursor.pos()))
+        elif isinstance(fw, FileTable) and fw.isVisible():
+            fw.tap_current()
 
 
 class FileTable(QTableView):
@@ -77,17 +77,11 @@ class FileTable(QTableView):
         super().__init__()
         if FileTable._shift_tap is None:
             FileTable._shift_tap = _ShiftTap()
-        self.gutter = 0
         self._anchor: QPersistentModelIndex | None = None
         self._base: QItemSelection | None = None
-        self._band: dict | None = None
-        self._hover_row = -1
-        self._hover_gutter = False
-        self._rb = QRubberBand(QRubberBand.Rectangle, self.viewport())
-        self._rb.setStyleSheet(f"background: rgba(10,132,255,0.16); border: 1px solid {theme.ACCENT};")
-        self._scroll = QTimer(self, interval=35)
-        self._scroll.timeout.connect(self._autoscroll)
-        self._last_pos = QPoint()
+        self._pending: QPersistentModelIndex | None = None
+        self._pinned = False         # marks stay when the cursor moves on, even a single one
+        self._mouse_recent = False   # the mouse moved over the list after the last key press here
 
     # ------------------------------------------------------------ helpers
     def name_column(self) -> int:
@@ -96,15 +90,25 @@ class FileTable(QTableView):
         cols = getattr(src, "columns", None) or []
         return cols.index("name") if "name" in cols else 0
 
-    def in_gutter(self, pos: QPoint) -> bool:
-        if not self.gutter:
-            return False
-        x0 = self.columnViewportPosition(self.name_column())
-        return pos.x() < x0 + self.gutter and self.indexAt(pos).isValid()
-
     def marked_count(self) -> int:
         sm = self.selectionModel()
         return len(sm.selectedRows()) if sm is not None else 0
+
+    def marking(self) -> bool:
+        """Rows are marked (several, or one marked on purpose): arrows move only the cursor, Esc clears."""
+        if self.multi():
+            return True
+        if self._pinned and self.marked_count() == 0:
+            self._pinned = False
+        return self._pinned
+
+    def setModel(self, model):
+        super().setModel(model)
+        if model is not None:
+            model.modelReset.connect(self._unpin)
+
+    def _unpin(self):
+        self._pinned = False
 
     def multi(self) -> bool:
         """More than one row marked (cheap: stops counting at two)."""
@@ -133,6 +137,7 @@ class FileTable(QTableView):
         else:
             sm.clearSelection()
         self._anchor = None
+        self._pinned = False
         self.viewport().update()
 
     def invert_marks(self):
@@ -150,6 +155,7 @@ class FileTable(QTableView):
         sm = self.selectionModel()
         ix = m.index(row, self.name_column())
         sm.select(ix, QItemSelectionModel.Toggle | QItemSelectionModel.Rows)
+        self._pinned = True
         nxt = m.index(min(row + 1, m.rowCount() - 1), self.name_column()) if move_on else ix
         sm.setCurrentIndex(nxt, QItemSelectionModel.NoUpdate)
         self.scrollTo(nxt)
@@ -166,9 +172,23 @@ class FileTable(QTableView):
         self.toggle_row(row)
         self._anchor = None
 
+    def tap_current(self):
+        """Shift tapped with the keyboard: mark the row under the cursor so it stays marked when moving on."""
+        cur = self.currentIndex()
+        if not cur.isValid():
+            return
+        if self.selectionModel().isRowSelected(cur.row(), cur.parent()) and not self.marking():
+            self._pinned = True          # the lone selected row becomes a mark
+            self.selectionModel().selectionChanged.emit(QItemSelection(), QItemSelection())   # selection bar
+            self.viewport().update()
+        else:
+            self.toggle_row(cur.row())
+        self._anchor = None
+
     # ------------------------------------------------------------ keyboard
     def keyPressEvent(self, e):
         k, mods = e.key(), e.modifiers()
+        self._mouse_recent = False
         sm = self.selectionModel()
         if k in _NAV and not mods & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier) and sm is not None:
             cur = self.currentIndex()
@@ -192,14 +212,14 @@ class FileTable(QTableView):
                 e.accept()
                 return
             self._anchor = None
-            if self.multi():
+            if self.marking():
                 sm.setCurrentIndex(new, QItemSelectionModel.NoUpdate)   # keep the marks, move the cursor
                 self.scrollTo(new)
                 self.viewport().update()
                 e.accept()
                 return
             return super().keyPressEvent(e)
-        if k == Qt.Key_Escape and not mods and self.multi():
+        if k == Qt.Key_Escape and not mods and self.marking():
             self.clear_marks()
             e.accept()
             return
@@ -221,113 +241,48 @@ class FileTable(QTableView):
     # ------------------------------------------------------------ mouse
     def mousePressEvent(self, e):
         pos = e.position().toPoint()
-        if e.button() == Qt.LeftButton and not e.modifiers() & (Qt.ShiftModifier | Qt.ControlModifier):
-            ix = self.indexAt(pos)
-            if self.in_gutter(pos) or not ix.isValid():
+        ix = self.indexAt(pos)
+        self._pending = None
+        if e.button() == Qt.LeftButton and not e.modifiers() & (Qt.ShiftModifier | Qt.ControlModifier) \
+                and ix.isValid():
+            sm = self.selectionModel()
+            if sm.isRowSelected(ix.row(), ix.parent()) and self.multi():
+                # pressing on one of several marked rows: keep them all so they can be dragged together;
+                # a click without dragging selects just this row on release
+                self._pending = QPersistentModelIndex(ix)
+                sm.setCurrentIndex(ix, QItemSelectionModel.NoUpdate)
                 self.setFocus(Qt.MouseFocusReason)
-                sm = self.selectionModel()
-                self._band = dict(pos0=pos, y0=pos.y() + self.verticalOffset(), row=ix.row() if ix.isValid() else -1,
-                                  moved=False, base=QItemSelection(sm.selection()),
-                                  deselect=ix.isValid() and sm.isRowSelected(ix.row(), ix.parent()))
                 e.accept()
                 return
-        self._band = None
+            self._pinned = False   # a plain click on a name selects just that row again
         super().mousePressEvent(e)
 
     def mouseMoveEvent(self, e):
-        pos = e.position().toPoint()
-        if self._band is not None and e.buttons() & Qt.LeftButton:
-            self._last_pos = pos
-            if not self._band["moved"] and (pos - self._band["pos0"]).manhattanLength() >= QApplication.startDragDistance():
-                self._band["moved"] = True
-            if self._band["moved"]:
-                self._update_band(pos)
-                edge = 24
-                if pos.y() < edge or pos.y() > self.viewport().height() - edge:
-                    if not self._scroll.isActive():
-                        self._scroll.start()
-                else:
-                    self._scroll.stop()
-            e.accept()
+        if e.buttons() & Qt.LeftButton:
+            e.accept()   # the mouse drags files (see dnd.FileDragSource), it doesn't sweep a selection
             return
-        ix = self.indexAt(pos)
-        row = ix.row() if ix.isValid() else -1
-        g = self.in_gutter(pos)
-        if row != self._hover_row or g != self._hover_gutter:
-            self._hover_row, self._hover_gutter = row, g
-            self.viewport().update()
-        self.viewport().setCursor(Qt.PointingHandCursor if g else Qt.ArrowCursor)
+        self._mouse_recent = True
         super().mouseMoveEvent(e)
 
     def mouseReleaseEvent(self, e):
-        if self._band is not None and e.button() == Qt.LeftButton:
-            b, self._band = self._band, None
-            self._scroll.stop()
-            self._rb.hide()
-            if not b["moved"]:
-                if b["row"] >= 0:
-                    self.toggle_row(b["row"])
-                else:
-                    self.selectionModel().clearSelection()     # a click into empty space clears
+        p, self._pending = self._pending, None
+        if p is not None and p.isValid() and e.button() == Qt.LeftButton:
+            ix = self.model().index(p.row(), p.column())
+            if self.indexAt(e.position().toPoint()) == ix:
+                self.selectionModel().select(ix, QItemSelectionModel.ClearAndSelect | QItemSelectionModel.Rows)
+                self._pinned = False
+                self.viewport().update()
             e.accept()
             return
         super().mouseReleaseEvent(e)
 
     def leaveEvent(self, e):
-        if self._hover_row != -1:
-            self._hover_row, self._hover_gutter = -1, False
-            self.viewport().update()
+        self._mouse_recent = False
         super().leaveEvent(e)
-
-    def _row_at_content_y(self, y):
-        n = self.model().rowCount()
-        if not n:
-            return -1
-        vy = y - self.verticalOffset()
-        r = self.rowAt(vy)
-        if r >= 0:
-            return r
-        return n - 1 if vy > 0 else 0
-
-    def _update_band(self, pos):
-        b = self._band
-        m = self.model()
-        y1 = pos.y() + self.verticalOffset()
-        lo, hi = sorted((b["y0"], y1))
-        x0, x1 = sorted((b["pos0"].x(), pos.x()))
-        voff = self.verticalOffset()
-        self._rb.setGeometry(QRect(QPoint(x0, lo - voff), QPoint(max(x1, x0 + 2), hi - voff)).normalized())
-        self._rb.show()
-        sel = QItemSelection(b["base"])
-        n = m.rowCount()
-        if n:
-            last = n - 1
-            bottom = self.rowViewportPosition(last) + self.rowHeight(last) + voff
-            if lo < bottom:
-                r0, r1 = self._row_at_content_y(lo), self._row_at_content_y(min(hi, bottom - 1))
-                sel.merge(self._row_sel(r0, r1),
-                          QItemSelectionModel.Deselect if b["deselect"] else QItemSelectionModel.Select)
-                sm = self.selectionModel()
-                sm.select(sel, QItemSelectionModel.ClearAndSelect)
-                end = r1 if y1 >= b["y0"] else r0
-                sm.setCurrentIndex(m.index(end, self.name_column()), QItemSelectionModel.NoUpdate)
-                return
-        self.selectionModel().select(sel, QItemSelectionModel.ClearAndSelect)
-
-    def _autoscroll(self):
-        if self._band is None:
-            self._scroll.stop()
-            return
-        sb = self.verticalScrollBar()
-        step = 18 if self._last_pos.y() > self.viewport().height() // 2 else -18
-        before = sb.value()
-        sb.setValue(before + step)
-        if sb.value() != before:
-            self._update_band(self._last_pos)
 
     # ------------------------------------------------------------ cursor ring
     def paintEvent(self, e):
-        self._is_multi = self.multi()
+        self._is_multi = self.marking()
         super().paintEvent(e)
         self._paint_hidden_divider()
         cur = self.currentIndex()
@@ -347,7 +302,6 @@ class FileTable(QTableView):
         p.drawRoundedRect(QRectF(r).adjusted(1, 1, -1, -1), 5, 5)
         p.end()
 
-
     def _paint_hidden_divider(self):
         """With "hidden files at the bottom" on, a thin dashed line above the first dot file."""
         m = self.model()
@@ -361,74 +315,9 @@ class FileTable(QTableView):
                 y = self.rowViewportPosition(r)
                 p = QPainter(self.viewport())
                 p.setPen(QPen(QColor(theme.TEXT3), 1, Qt.DashLine))
-                p.drawLine(self.gutter + 6, y, self.viewport().width() - 6, y)
+                p.drawLine(6, y, self.viewport().width() - 6, y)
                 p.end()
                 return
-
-
-class NameDelegate(QStyledItemDelegate):
-    """Name column with the selection gutter on the left."""
-
-    def __init__(self, table: FileTable):
-        super().__init__(table)
-        self.t = table
-
-    def _content_rect(self, rect):
-        return rect.adjusted(self.t.gutter, 0, 0, 0)
-
-    def paint(self, p: QPainter, opt, index):
-        self.initStyleOption(opt, index)
-        icon, text = QIcon(opt.icon), opt.text
-        opt.icon = QIcon()
-        opt.text = ""
-        widget = opt.widget
-        style = widget.style() if widget else QApplication.style()
-        style.drawControl(QStyle.CE_ItemViewItem, opt, p, widget)   # background, selection
-        selected = bool(opt.state & QStyle.State_Selected)
-        r = opt.rect
-        g = self.t.gutter
-        p.save()
-        p.setRenderHint(QPainter.Antialiasing)
-        # check circle in the gutter
-        row = index.row()
-        hover = row == self.t._hover_row
-        if g and (hover or getattr(self.t, "_is_multi", False)):
-            c = QRectF(r.left() + (g - 14) / 2 + 2, r.center().y() - 6.5, 13, 13)
-            if selected:
-                p.setPen(Qt.NoPen)
-                p.setBrush(QColor("#ffffff"))
-                p.drawEllipse(c)
-                path = QPainterPath()
-                path.moveTo(c.left() + 3.4, c.center().y() + 0.2)
-                path.lineTo(c.left() + 5.6, c.center().y() + 2.4)
-                path.lineTo(c.right() - 3.0, c.top() + 4.0)
-                p.setPen(QPen(QColor(theme.ACCENT), 1.8, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
-                p.setBrush(Qt.NoBrush)
-                p.drawPath(path)
-            else:
-                strong = hover and self.t._hover_gutter
-                p.setPen(QPen(QColor(theme.TEXT2 if strong else theme.TEXT3), 1.3))
-                p.setBrush(QColor(255, 255, 255, 30) if strong else Qt.NoBrush)
-                p.drawEllipse(c)
-        # icon + text (faded while the item is cut and waiting to be pasted)
-        if index.data(CUT_ROLE):
-            p.setOpacity(0.42)
-        cr = self._content_rect(r)
-        x = cr.left() + 6
-        if not icon.isNull():
-            sz = opt.decorationSize
-            icon.paint(p, QRect(x, r.center().y() - sz.height() // 2, sz.width(), sz.height()))
-            x += sz.width() + 6
-        p.setFont(opt.font)
-        col = QColor("#ffffff") if selected else opt.palette.color(QPalette.Text)
-        p.setPen(col)
-        tr = QRect(x, r.top(), max(0, r.right() - x - 6), r.height())
-        p.drawText(tr, Qt.AlignVCenter | Qt.AlignLeft, opt.fontMetrics.elidedText(text, opt.textElideMode, tr.width()))
-        p.restore()
-
-    def updateEditorGeometry(self, editor, opt, index):
-        r = self._content_rect(opt.rect)
-        editor.setGeometry(r.adjusted(6 + opt.decorationSize.width() + 2, 0, 0, 0))
 
 
 class SelectionBar(QWidget):
@@ -465,7 +354,7 @@ class SelectionBar(QWidget):
 
     def refresh(self, nodes=None):
         n = self.t.marked_count()
-        if n <= 1:
+        if n == 0 or not self.t.marking():
             self.hide()
             return
         txt = f"{n} marked"
