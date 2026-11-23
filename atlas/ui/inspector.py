@@ -10,7 +10,7 @@ from PySide6.QtGui import QImageReader, QPixmap
 from PySide6.QtWidgets import (QSizePolicy, QFrame, QGridLayout, QHBoxLayout, QLabel, QPushButton, QScrollArea, QVBoxLayout,
                                QWidget)
 
-from ..core import changes, fmt, preview, thumbs
+from ..core import fmt, preview, thumbs
 from ..core.model import Node
 from . import icons, theme
 from .models import display_name
@@ -105,7 +105,7 @@ class Inspector(QFrame):
         self.meta.setHorizontalSpacing(10)
         self.meta.setVerticalSpacing(0)
         self.meta_rows = {}
-        for i, key in enumerate(["Kind", "Logical Size", "Change", "Contents", "Parent", "Modified", "Last Used",
+        for i, key in enumerate(["Kind", "Logical Size", "Contents", "Parent", "Modified", "Last Used",
                                  "Access", "Owner"]):
             k = label(key, "Muted")
             v = label("—")
@@ -194,21 +194,6 @@ class Inspector(QFrame):
         mv = lambda k, v: self.meta_rows[k][1].setText(v)  # noqa: E731
         mv("Kind", fmt.kind_label(node.name, is_dir, node.is_link))
         mv("Logical Size", fmt.size(node.lsize))
-        d = changes.delta(node)
-        diff = getattr(self.main.ws, "diff", None) if getattr(self.main, "ws", None) is not None else None
-        show = d is not None and diff is not None
-        for w in self.meta_rows["Change"]:
-            if hasattr(w, "setVisible"):
-                w.setVisible(show)
-        if show:
-            since = fmt.date(diff.since).split(" at ")[0]
-            v = self.meta_rows["Change"][1]
-            if changes.is_new(node):
-                v.setText(f"New since {since}")
-                v.setStyleSheet("color: #ff7a5c;")
-            else:
-                v.setText(f"{fmt.signed_size(d)} since {since}" if d else f"Unchanged since {since}")
-                v.setStyleSheet("color: %s;" % ("#ffb340" if d > 0 else "#3fc8e4" if d < 0 else theme.TEXT2))
         mv("Contents", f"{fmt.num(node.nfiles)} files, {fmt.num(node.ndirs)} folders" if is_dir else "—")
         mv("Parent", display_name(parent) if parent is not None else fmt.home_short(os.path.dirname(path)))
         mv("Modified", fmt.date(node.mtime))

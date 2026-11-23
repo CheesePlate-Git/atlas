@@ -22,15 +22,6 @@ def size(n: float | None) -> str:
     return "?"
 
 
-def signed_size(d: int | None) -> str:
-    """+2.10 GB / −300 MB / ±0 for a size change."""
-    if d is None:
-        return ""
-    if d == 0:
-        return "±0"
-    return ("+" if d > 0 else "−") + size(abs(d))
-
-
 def num(n: int) -> str:
     return f"{int(n):,}"
 

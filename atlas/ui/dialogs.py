@@ -691,7 +691,6 @@ SHORTCUTS = [
     ("Views", [
         ("1 … 8", "Overview · Clean Up · Duplicates · Large · Downloads · Virus · Pile · Network"),
         ("t", "Toggle treemap"),
-        ("c", "Changes: what grew, shrank or is new since the last snapshot"),
         ("i  ·  Ctrl I", "Toggle details panel"),
         ("Ctrl B", "Toggle sidebar"),
         (".", "Show/hide hidden files"),

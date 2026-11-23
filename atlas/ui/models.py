@@ -7,7 +7,7 @@ from PySide6.QtCore import QAbstractTableModel, QModelIndex, QRectF, QSortFilter
 from PySide6.QtGui import QColor, QFont, QPainter
 from PySide6.QtWidgets import QAbstractItemView, QHeaderView, QStyle, QStyledItemDelegate, QTableView
 
-from ..core import changes, fmt
+from ..core import fmt
 from ..core.model import Node
 from . import icons, theme
 
@@ -18,7 +18,6 @@ COLUMNS = {
     "name": "Name",
     "size": "Allocated",
     "share": "Share",
-    "change": "Change",
     "kind": "Kind",
     "files": "Files",
     "mtime": "Modified",
@@ -108,11 +107,6 @@ class NodeTableModel(QAbstractTableModel):
                 return fmt.size(n.size)
             if col == "share":
                 return fmt.pct(min(1.0, n.size / self.ref_total()))
-            if col == "change":
-                if changes.is_new(n):
-                    return "New"
-                d = changes.delta(n)
-                return fmt.signed_size(d) if d else ""
             if col == "kind":
                 return fmt.kind_label(n.name, n.is_dir, n.is_link)
             if col == "files":
@@ -130,9 +124,6 @@ class NodeTableModel(QAbstractTableModel):
                 return (0 if n.is_dir else 1, display_name(n).lower())
             if col in ("size", "share"):
                 return n.size
-            if col == "change":
-                d = changes.delta(n)
-                return -1 << 62 if d is None else d
             if col == "kind":
                 return fmt.kind_label(n.name, n.is_dir).lower()
             if col == "files":
@@ -150,11 +141,6 @@ class NodeTableModel(QAbstractTableModel):
         elif role == Qt.ForegroundRole:
             if self.pile is not None and self.pile.contains(self.path_of(n)):
                 return QColor("#ff8a82")
-            if col == "change":
-                d = changes.delta(n)
-                if changes.is_new(n):
-                    return QColor("#ff7a5c")
-                return QColor("#ffb340") if (d or 0) > 0 else QColor("#3fc8e4") if (d or 0) < 0 else QColor(theme.TEXT3)
             if col != "name":
                 return QColor(theme.TEXT2)
             if n.denied or (n.parent is not None and n.name.startswith(".")):
@@ -258,7 +244,7 @@ def make_table(model, proxy=None, stretch_col=0, widths=None) -> QTableView:
     h.setMinimumSectionSize(50)
     cols = model.columns
     widths = widths or {}
-    defaults = {"size": 100, "share": 120, "change": 110, "kind": 150, "files": 90, "mtime": 160, "used": 130, "location": 260}
+    defaults = {"size": 100, "share": 120, "kind": 150, "files": 90, "mtime": 160, "used": 130, "location": 260}
     for i, c in enumerate(cols):
         if i == stretch_col:
             h.setSectionResizeMode(i, QHeaderView.Stretch)

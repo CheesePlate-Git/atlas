@@ -12,8 +12,7 @@ from array import array
 from .model import Node, ScanResult
 
 VERSION = 1
-MAX_FILES = 40
-BASELINE_EVERY = 12 * 3600   # the snapshot "Changes" compares against moves forward at most this often
+MAX_FILES = 24
 MAX_AGE = 120 * 86400
 
 
@@ -27,10 +26,6 @@ def cache_dir() -> str:
 def _file(path: str) -> str:
     key = hashlib.sha1(os.path.abspath(path).encode("utf-8", "surrogateescape")).hexdigest()
     return os.path.join(cache_dir(), key + ".scan")
-
-
-def _baseline_file(path: str) -> str:
-    return _file(path)[:-5] + ".base.scan"
 
 
 def exists(path: str) -> bool:
@@ -76,7 +71,6 @@ def save(res: ScanResult, progress=None, cancel=None) -> str:
                           flags.tobytes(), nch.tobytes(), size.tobytes(), lsize.tobytes(), mtime.tobytes(),
                           atime.tobytes(), nfiles.tobytes(), ndirs.tobytes()])
     out = _file(root.name)
-    _rotate(out, _baseline_file(root.name))
     tmp = out + f".{os.getpid()}.tmp"
     with open(tmp, "wb") as fh:
         fh.write(zlib.compress(blob, 1))
@@ -85,22 +79,10 @@ def save(res: ScanResult, progress=None, cancel=None) -> str:
     return out
 
 
-def _rotate(current: str, base: str):
-    """Before a new snapshot is written: keep the previous one as the baseline for "Changes" when there is
-    no baseline yet or the previous snapshot is old enough (so changes read as "since yesterday")."""
+def load(path: str, progress=None, cancel=None) -> ScanResult | None:
+    """Read a saved scan, or None if there is none (or it is unreadable/outdated)."""
     try:
-        if not os.path.exists(current):
-            return
-        if not os.path.exists(base) or time.time() - os.path.getmtime(current) >= BASELINE_EVERY:
-            os.replace(current, base)
-    except OSError:
-        pass
-
-
-def load(path: str, progress=None, cancel=None, baseline: bool = False) -> ScanResult | None:
-    """Read a saved scan (or its baseline), or None if there is none (or it is unreadable/outdated)."""
-    try:
-        with open(_baseline_file(path) if baseline else _file(path), "rb") as fh:
+        with open(_file(path), "rb") as fh:
             parts = marshal.loads(zlib.decompress(fh.read()))
     except (OSError, ValueError, EOFError, TypeError, zlib.error):
         return None
@@ -133,7 +115,6 @@ def load(path: str, progress=None, cancel=None, baseline: bool = False) -> ScanR
         n.children = [] if f & DIR else None
         n.nfiles = nfiles[i]
         n.ndirs = ndirs[i]
-        n.prev = -2
         return n
 
     root = make(0, None)
@@ -157,11 +138,10 @@ def load(path: str, progress=None, cancel=None, baseline: bool = False) -> ScanR
 
 
 def forget(path: str):
-    for f in (_file(path), _baseline_file(path)):
-        try:
-            os.remove(f)
-        except OSError:
-            pass
+    try:
+        os.remove(_file(path))
+    except OSError:
+        pass
 
 
 def prune():
@@ -169,12 +149,6 @@ def prune():
     try:
         d = cache_dir()
         files = [os.path.join(d, f) for f in os.listdir(d) if f.endswith(".scan")]
-        # a baseline goes together with its snapshot
-        keep = {f[:-5] for f in files if not f.endswith(".base.scan")}
-        for f in files:
-            if f.endswith(".base.scan") and f[:-10] not in keep:
-                os.remove(f)
-        files = [f for f in files if not f.endswith(".base.scan") and os.path.exists(f)]
         files.sort(key=lambda f: os.path.getmtime(f), reverse=True)
         now = time.time()
         for i, f in enumerate(files):
