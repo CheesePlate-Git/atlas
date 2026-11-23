@@ -1,18 +1,47 @@
 """The main explorer page: header, treemap and the file table."""
 from __future__ import annotations
 
+import html
 import os
 
-from PySide6.QtCore import QItemSelectionModel, QSize, Qt
+from PySide6.QtCore import QItemSelectionModel, QRectF, QSize, Qt, QTimer
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QResizeEvent
 from PySide6.QtWidgets import (QBoxLayout, QSizePolicy, QHBoxLayout, QLabel, QMessageBox, QPushButton, QSplitter, QVBoxLayout, QWidget,
                                QFrame)
 
-from ..core import fmt
+from ..core import changes, fmt
 from ..core.model import Node
 from . import icons, theme
-from .models import NODE_ROLE, NodeProxy, NodeTableModel, make_table, selected_nodes
-from .treemap import TreemapWidget
+from .models import NODE_ROLE, NodeProxy, NodeTableModel, make_table, remember_sort, selected_nodes
+from .treemap import C_GREW, C_NEW, C_SAME, C_SHRANK, TreemapWidget
 from .widgets import FilterEdit, Spinner, StatBlock, button, hbox, label, vbox
+
+
+class ChangeLegend(QWidget):
+    """Little color key for the Changes lens."""
+    ITEMS = (("New", C_NEW), ("Grew", C_GREW), ("Shrank", C_SHRANK), ("Same", C_SAME))
+
+    def __init__(self):
+        super().__init__()
+        self.f = QFont(theme.FONT)
+        self.f.setPixelSize(11)
+        fm = QFontMetrics(self.f)
+        self._w = sum(fm.horizontalAdvance(t) + 26 for t, _ in self.ITEMS)
+        self.setFixedSize(self._w, 18)
+
+    def paintEvent(self, _):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        p.setFont(self.f)
+        fm = QFontMetrics(self.f)
+        x = 0
+        for t, c in self.ITEMS:
+            p.setPen(Qt.NoPen)
+            p.setBrush(c)
+            p.drawRoundedRect(QRectF(x, 4, 10, 10), 2.5, 2.5)
+            p.setPen(QColor(theme.TEXT2))
+            p.drawText(QRectF(x + 15, 0, fm.horizontalAdvance(t) + 2, 18), Qt.AlignVCenter | Qt.AlignLeft, t)
+            x += fm.horizontalAdvance(t) + 26
 
 
 class Breadcrumb(QWidget):
@@ -76,7 +105,9 @@ class ExplorerPage(QWidget):
         self.st_files = StatBlock("Files")
         self.st_dirs = StatBlock("Folders")
         self.st_warn = StatBlock("Warnings")
-        for s in (self.last_scan, self.st_scanned, self.st_files, self.st_dirs, self.st_warn):
+        self.st_change = StatBlock("Change")
+        self.st_change.hide()
+        for s in (self.last_scan, self.st_scanned, self.st_files, self.st_dirs, self.st_warn, self.st_change):
             s.cap.setAlignment(Qt.AlignRight)
             s.val.setAlignment(Qt.AlignRight)
         header = QWidget()
@@ -85,9 +116,28 @@ class ExplorerPage(QWidget):
         hl.setSpacing(6)
         self.btn_eject = button("Eject", "eject", tip="Unmount this drive", on_click=self._eject)
         self.btn_eject.hide()
-        hl.addLayout(hbox(self.title_lbl, 10, self.btn_eject, None, self.last_scan))
+        # lens: what the treemap and list emphasize – sizes, or what changed since the baseline scan
+        self.lens = main.settings.value("lens", "size")
+        self.lens_box = QFrame()
+        self.lens_box.setObjectName("Lens")
+        self.lens_box.setStyleSheet(f"QFrame#Lens {{ background: {theme.CARD}; border-radius: 8px; }}")
+        self.btn_size = QPushButton("Size")
+        self.btn_changes = QPushButton("Changes")
+        self.btn_size.setIcon(icons.icon("treemap", theme.TEXT2, 14))
+        self.btn_changes.setIcon(icons.icon("clock", theme.TEXT2, 14))
+        for b, lens in ((self.btn_size, "size"), (self.btn_changes, "changes")):
+            b.setProperty("variant", "segment")
+            b.setCheckable(True)
+            b.setFocusPolicy(Qt.NoFocus)
+            b.setCursor(Qt.PointingHandCursor)
+            b.clicked.connect(lambda _=False, l=lens: self.set_lens(l))
+        self.btn_size.setToolTip("Color by size and kind (C toggles)")
+        self.btn_changes.setToolTip("Show what grew, shrank or is new since an earlier scan (C)")
+        self.lens_box.setLayout(hbox(self.btn_size, self.btn_changes, spacing=2, margins=(3, 3, 3, 3)))
+        hl.addLayout(hbox(self.title_lbl, 10, self.btn_eject, 14, self.lens_box, None, self.last_scan))
         self.stats_box = QWidget()
-        self.stats_box.setLayout(hbox(self.st_scanned, 26, self.st_files, 26, self.st_dirs, 26, self.st_warn, spacing=0))
+        self.stats_box.setLayout(hbox(self.st_change, 26, self.st_scanned, 26, self.st_files, 26, self.st_dirs, 26,
+                                      self.st_warn, spacing=0))
         self.row2 = QBoxLayout(QBoxLayout.LeftToRight)
         self.row2.setSpacing(6)
         self.row2.addWidget(self.crumbs, 1)
@@ -103,12 +153,12 @@ class ExplorerPage(QWidget):
         self.treemap.contextRequested.connect(lambda n, pos: self.main.context_menu([n], pos))
 
         # table ------------------------------------------------------------
-        self.model = NodeTableModel(["name", "size", "share", "kind", "files", "mtime"], main.pile, editable=True)
+        self.model = NodeTableModel(["name", "size", "change", "share", "kind", "files", "mtime"], main.pile, editable=True)
         self.model.renameRequested.connect(self.main.rename_node)
         self.proxy = NodeProxy()
         self.proxy.setSourceModel(self.model)
         self.table = make_table(self.model, self.proxy)
-        self.table.sortByColumn(1, Qt.DescendingOrder)
+        remember_sort(self.table, main.settings, "explorer")
         self.table.selectionModel().selectionChanged.connect(self._on_selection)
         self.table.activated.connect(self._activate_index)
         self.table.setContextMenuPolicy(Qt.CustomContextMenu)
@@ -172,10 +222,38 @@ class ExplorerPage(QWidget):
         self.scan_bar.setLayout(bar)
         self.scan_bar.hide()
 
+        # changes bar (Changes lens): summary, legend and jump-to chips for the biggest growth
+        self.change_bar = QFrame()
+        self.change_bar.setObjectName("ChangeBar")
+        self.change_bar.setStyleSheet("QFrame#ChangeBar { background: rgba(255,179,64,0.07); "
+                                      "border-top: 1px solid rgba(255,179,64,0.22); "
+                                      "border-bottom: 1px solid rgba(255,179,64,0.22); }")
+        self.change_text = label("", None)
+        self.change_text.setTextFormat(Qt.RichText)
+        self.change_text.setWordWrap(True)
+        self.change_text.setMinimumWidth(120)
+        self.change_text.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
+        self.legend = ChangeLegend()
+        self.chips_lbl = label("Grew most", "Faint")
+        self.chips_box = QHBoxLayout()
+        self.chips_box.setSpacing(6)
+        self.chips_row = QWidget()
+        self.chips_row.setLayout(hbox(self.chips_lbl, 4, spacing=6))
+        self.chips_row.layout().addLayout(self.chips_box)
+        self.chips_row.layout().addStretch(1)
+        self.chips_row.layout().addWidget(self.legend, 0, Qt.AlignVCenter)
+        cb = vbox(spacing=6, margins=(22, 8, 18, 8))
+        cb.addWidget(self.change_text)
+        cb.addWidget(self.chips_row)
+        self.change_bar.setLayout(cb)
+        self.change_bar.hide()
+        self._chips_timer = QTimer(self, singleShot=True, interval=120, timeout=self.update_changes)
+
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(0)
         lay.addWidget(header)
+        lay.addWidget(self.change_bar)
         lay.addWidget(self.scan_bar)
         lay.addWidget(self.split, 1)
         lay.addWidget(self.warn_bar)
@@ -198,8 +276,12 @@ class ExplorerPage(QWidget):
             hide.add("mtime")
         if w < 480:
             hide.add("share")
+        if self._diff() is None or (self.lens == "size" and w < 1000) or w < 560:
+            hide.add("change")
         for i, c in enumerate(cols):
             self.table.setColumnHidden(i, c in hide)
+        if self.lens == "changes" and self.change_bar.isVisible():
+            self._chips_timer.start()  # re-fit the chips to the new width
 
     # ------------------------------------------------------------ page api
     def on_show(self):
@@ -277,6 +359,128 @@ class ExplorerPage(QWidget):
             self.proxy.invalidate()
         self.treemap.invalidate()
         self._update_count()
+
+    # ------------------------------------------------------------ changes lens
+    def _diff(self):
+        ws = getattr(self.main, "ws", None)
+        d = getattr(ws, "diff", None) if ws is not None else None
+        return d if d is not None and ws.root is not None and self.node is not None and \
+            self.node.root() is ws.root else None
+
+    def toggle_lens(self):
+        self.set_lens("size" if self.lens == "changes" else "changes")
+
+    def set_lens(self, lens: str):
+        changed = lens != self.lens
+        self.lens = lens
+        self.main.settings.setValue("lens", lens)
+        self.treemap.lens = lens
+        self.treemap.invalidate()
+        if changed and self._diff() is not None:
+            # the Changes lens sorts by change for the moment; your own sort choice stays saved
+            if lens == "changes":
+                self.table.sort_auto = True
+                self.table.sortByColumn(self.model.columns.index("change"), Qt.DescendingOrder)
+                self.table.sort_auto = False
+            else:
+                self.table.sort_auto = True
+                self.table.restore_sort()
+                self.table.sort_auto = False
+        self.update_changes()
+        self.resizeEvent(QResizeEvent(self.size(), self.size()))
+
+    def update_changes(self):
+        """Refresh everything that shows changes since the baseline scan (cheap; called on navigation)."""
+        d = self._diff()
+        on = self.lens == "changes"
+        self.btn_size.setChecked(not on)
+        self.btn_changes.setChecked(on)
+        self.treemap.lens = self.lens
+        if d is None:
+            self.st_change.hide()
+            self.btn_changes.setText("Changes")
+            self.treemap.since_text = ""
+            if on:
+                ws = self.main.ws
+                busy = ws is not None and (ws.task is not None or ws.refresh_task is not None or ws.loading)
+                self.change_text.setText(
+                    "<span style='color:#a1a1aa'>" + ("Comparing with the earlier scan …" if busy else
+                    "No earlier scan of this location to compare with yet. Atlas keeps one snapshot a day – "
+                    "changes show up after the next update.") + "</span>")
+                self._set_chips([])
+                self.legend.hide()
+                self.change_bar.show()
+            else:
+                self.change_bar.hide()
+            return
+        since = fmt.date(d.since)
+        self.treemap.since_text = since
+        total = d.delta
+        col = "#ffb340" if total > 0 else "#3fc8e4" if total < 0 else "#a1a1aa"
+        self.btn_changes.setText(f"Changes  {fmt.signed_size(total)}")
+        self.st_change.cap.setText(f"Since {fmt.date(d.since).split(' at ')[0]}")
+        self.st_change.set(fmt.signed_size(total))
+        self.st_change.val.setStyleSheet(f"color: {col};")
+        self.st_change.setToolTip(f"Change of the whole scan since {since}")
+        self.st_change.show()
+        if not on:
+            self.change_bar.hide()
+            return
+        node = self.node
+        nd = changes.delta(node)
+        here = ""
+        if node is not None and node.parent is not None and nd is not None:
+            c2 = "#ff7a5c" if changes.is_new(node) else "#ffb340" if nd > 0 else "#3fc8e4" if nd < 0 else "#a1a1aa"
+            here = (f"<b>{html.escape(node.name)}</b> <span style='color:{c2}'><b>"
+                    f"{'new' if changes.is_new(node) else fmt.signed_size(nd)}</b></span> · ")
+        root_name = html.escape(self.main.place_label(node.root()) if node is not None else "")
+        parts = [f"{here}<b>{root_name}</b> <span style='color:{col}'><b>{fmt.signed_size(total)}</b></span>"
+                 f" since {since}"]
+        if d.new_files:
+            parts.append(f"<span style='color:#ff7a5c'>{fmt.num(d.new_files)} new files</span> ({fmt.size(d.new_size)})")
+        if d.removed_files:
+            parts.append(f"<span style='color:#3fc8e4'>{fmt.num(d.removed_files)} removed</span> "
+                         f"({fmt.size(d.removed_size)})")
+        self.change_text.setText(" · ".join(parts))
+        self.legend.show()
+        self._set_chips(changes.culprits(node, limit=5) if node is not None else [])
+        self.change_bar.show()
+
+    def _set_chips(self, nodes):
+        while self.chips_box.count():
+            it = self.chips_box.takeAt(0)
+            if it.widget():
+                it.widget().hide()
+                it.widget().deleteLater()
+        f = QFont(theme.FONT)
+        f.setPixelSize(12)
+        fm = QFontMetrics(f)
+        room = self.width() - 22 - 18 - self.legend.width() - fm.horizontalAdvance("Grew most") - 40
+        for n in nodes:
+            d = changes.delta(n) or 0
+            name = n.name if len(n.name) <= 26 else n.name[:14] + "…" + n.name[-11:]
+            b = QPushButton(f"{name}   " + (f"new · {fmt.size(n.size)}" if changes.is_new(n) else fmt.signed_size(d)))
+            bw = fm.horizontalAdvance(b.text()) + 22 + 13 + 12
+            if bw > room:
+                b.deleteLater()
+                break
+            room -= bw + 6
+            b.setFixedWidth(bw)
+            b.setIcon(icons.icon("folder" if n.is_dir else "file", "#ffd08a", 13))
+            b.setProperty("variant", "chip")
+            b.setCursor(Qt.PointingHandCursor)
+            b.setFocusPolicy(Qt.NoFocus)
+            b.setToolTip(fmt.home_short(n.path()) + "\nClick to go there")
+            b.clicked.connect(lambda _=False, n=n: self._jump_to(n))
+            self.chips_box.addWidget(b)
+        self.chips_lbl.setVisible(bool(nodes))
+        self.chips_row.setVisible(bool(nodes) or self.legend.isVisibleTo(self.change_bar))
+
+    def _jump_to(self, n):
+        if n.parent is None:
+            return
+        self.show_node(n.parent, select=n)
+        self.table.setFocus()
 
     def swap_tree(self, root: Node):
         """A background rescan finished: show the fresh tree in the same place, as if nothing happened."""
@@ -389,6 +593,7 @@ class ExplorerPage(QWidget):
             self.table.scrollToTop()
         else:
             self.main.inspect(node)
+        self.update_changes()
         self.main.update_nav_buttons()
 
     def reload(self):
@@ -450,6 +655,9 @@ class ExplorerPage(QWidget):
             self.main.device_action("eject" if drive.removable else "unmount", drive.path)
 
     def handle_key(self, key, mods, text) -> bool:
+        if text == "c" and not mods:
+            self.toggle_lens()
+            return True
         if key == Qt.Key_Escape and self.main.ws is not None and self.main.ws.task is not None:
             self.main.cancel_scan()
             return True

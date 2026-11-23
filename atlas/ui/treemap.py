@@ -5,12 +5,18 @@ from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QImageReader, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import QWidget
 
-from ..core import fmt, preview
+from ..core import changes, fmt, preview
 from ..core.model import Node
 from . import icons, theme
 
 MAX_DEPTH = 8
 HEADER = 17
+
+# Changes lens
+C_NEW = QColor("#ff5e3a")
+C_GREW = QColor("#ffb340")
+C_SHRANK = QColor("#3fc8e4")
+C_SAME = QColor("#3a3d44")
 
 
 def squarify(values, rect: QRectF):
@@ -134,6 +140,8 @@ class TreemapWidget(QWidget):
         self.f_mono = QFont(theme.MONO)
         self.f_mono.setPixelSize(9)
         self._budget = [0]
+        self.lens = "size"          # "size" | "changes"
+        self.since_text = ""
 
     def _preview_data(self, node):
         """Cached (kind, data) preview for a file node: ('img', QImage) / ('txt', str) / (None, None)."""
@@ -261,7 +269,25 @@ class TreemapWidget(QWidget):
                     self._lay(c, inner, depth + 1, base)
 
     # ------------------------------------------------------------ painting
+    def _change_color(self, it: Item) -> QColor:
+        n = it.node
+        if isinstance(n, Others):
+            return QColor("#2e3036")
+        d = changes.delta(n)
+        dim = (130 + it.depth * 14) if n.is_dir else 100
+        if d is None or d == 0 or (abs(d) < 64_000 and abs(d) < n.size * 0.002):
+            c = QColor(C_SAME)
+            return c.darker(115 + it.depth * 10) if n.is_dir else c
+        if changes.is_new(n):
+            return QColor(C_NEW).darker(dim)
+        rel = min(1.0, abs(d) / max(1, n.size if d > 0 else (n.size + abs(d))))
+        t = min(1.0, (rel * 2.2) ** 0.5)            # small changes still show, big ones glow
+        c = _mix(C_SAME, C_GREW if d > 0 else C_SHRANK, 0.25 + 0.75 * t)
+        return c.darker(dim)
+
     def _color(self, it: Item) -> QColor:
+        if self.lens == "changes":
+            return self._change_color(it)
         base = self.bases[(it.base or 0) % len(self.bases)]
         n = it.node
         if isinstance(n, Others):
@@ -306,8 +332,17 @@ class TreemapWidget(QWidget):
             if it.header:
                 p.setFont(self.f_label)
                 p.setPen(QColor(255, 255, 255, 225))
-                txt = fm.elidedText(name, Qt.ElideRight, int(r.width() - 10))
-                p.drawText(QRectF(r.left() + 5, r.top() + 1, r.width() - 10, HEADER - 2), Qt.AlignVCenter | Qt.AlignLeft, txt)
+                tag = ""
+                if self.lens == "changes" and not isinstance(it.node, Others):
+                    d = changes.delta(it.node)
+                    tag = "new" if changes.is_new(it.node) else (fmt.signed_size(d) if d else "")
+                tw = fms.horizontalAdvance(tag) + 8 if tag and r.width() > 110 else 0
+                txt = fm.elidedText(name, Qt.ElideRight, int(r.width() - 10 - tw))
+                p.drawText(QRectF(r.left() + 5, r.top() + 1, r.width() - 10 - tw, HEADER - 2), Qt.AlignVCenter | Qt.AlignLeft, txt)
+                if tw:
+                    p.setFont(self.f_small)
+                    p.setPen(QColor(255, 255, 255, 200))
+                    p.drawText(QRectF(r.right() - tw - 3, r.top() + 1, tw, HEADER - 2), Qt.AlignVCenter | Qt.AlignRight, tag)
             elif r.width() > 46 and r.height() > 22:
                 p.setFont(self.f_label)
                 p.setPen(QColor(255, 255, 255, 215))
@@ -316,9 +351,19 @@ class TreemapWidget(QWidget):
                 if r.height() > 38:
                     p.setFont(self.f_small)
                     p.setPen(QColor(255, 255, 255, 140))
+                    sub = fmt.size(it.node.size)
+                    if self.lens == "changes" and not isinstance(it.node, Others):
+                        d = changes.delta(it.node)
+                        if changes.is_new(it.node):
+                            sub = "new · " + sub
+                            p.setPen(QColor(255, 255, 255, 220))
+                        elif d:
+                            sub = fmt.signed_size(d)
+                            p.setPen(QColor(255, 255, 255, 220))
                     p.drawText(QRectF(r.left() + 5, r.top() + 17, r.width() - 10, 13), Qt.AlignLeft | Qt.AlignVCenter,
-                               fms.elidedText(fmt.size(it.node.size), Qt.ElideRight, int(r.width() - 10)))
-            if (self.content_preview and not isinstance(it.node, Others) and not it.node.is_dir
+                               fms.elidedText(sub, Qt.ElideRight, int(r.width() - 10)))
+
+            if (self.content_preview and self.lens == "size" and not isinstance(it.node, Others) and not it.node.is_dir
                     and r.width() > 64 and r.height() > 46):
                 self._draw_preview(p, it.node, r)
         p.end()
@@ -388,9 +433,21 @@ class TreemapWidget(QWidget):
             line3 = f"{fmt.num(n.nfiles)} files · {fmt.num(n.ndirs)} folders"
         else:
             line3 = fmt.kind_label(n.name, False) + " · " + fmt.ago(n.mtime)
-        w = max(fm1.horizontalAdvance(line1), fm2.horizontalAdvance(line2), fm2.horizontalAdvance(line3) + 20) + 46
-        w = min(w, 380)
-        h = 72
+        line4 = ""
+        if self.lens == "changes" and not isinstance(n, Others):
+            d = changes.delta(n)
+            if d is None:
+                line4 = "Not in the earlier scan's view"
+            elif changes.is_new(n):
+                line4 = f"New since {self.since_text}"
+            elif d == 0:
+                line4 = f"Unchanged since {self.since_text}"
+            else:
+                line4 = f"{fmt.signed_size(d)} since {self.since_text} (was {fmt.size(n.prev)})"
+        w = max(fm1.horizontalAdvance(line1), fm2.horizontalAdvance(line2), fm2.horizontalAdvance(line3) + 20,
+                fm2.horizontalAdvance(line4)) + 46
+        w = min(w, 420)
+        h = 90 if line4 else 72
         x = self._mouse.x() + 14
         y = self._mouse.y() + 16
         if x + w > self.width() - 4:
@@ -415,6 +472,11 @@ class TreemapWidget(QWidget):
         p.setPen(QColor(theme.TEXT3))
         p.drawText(QRectF(box.left() + 32, box.top() + 46, w - 42, 16), Qt.AlignVCenter,
                    fm2.elidedText(line3, Qt.ElideRight, int(w - 42)))
+        if line4:
+            d = changes.delta(n) or 0
+            p.setPen(C_NEW if changes.is_new(n) else C_GREW if d > 0 else C_SHRANK if d < 0 else QColor(theme.TEXT2))
+            p.drawText(QRectF(box.left() + 32, box.top() + 64, w - 42, 16), Qt.AlignVCenter,
+                       fm2.elidedText(line4, Qt.ElideRight, int(w - 42)))
 
     # ------------------------------------------------------------ events
     def resizeEvent(self, e):

@@ -5,12 +5,12 @@ import os
 import time
 
 from PySide6.QtCore import QEvent, QFileSystemWatcher, QMimeData, QObject, Qt, QTimer, QUrl
-from PySide6.QtGui import QGuiApplication, QKeyEvent, QKeySequence
+from PySide6.QtGui import QGuiApplication, QKeyEvent, QKeySequence, QResizeEvent
 from PySide6.QtWidgets import (QSizePolicy, QAbstractItemView, QAbstractSpinBox, QApplication, QComboBox, QFrame, QHBoxLayout,
                                QLabel, QLineEdit, QMainWindow, QMenu, QMessageBox, QPlainTextEdit, QPushButton,
                                QStackedWidget, QTextEdit, QVBoxLayout, QWidget)
 
-from ..core import fileops, fmt, model as M, organizer, scancache
+from ..core import changes, fileops, fmt, model as M, organizer, scancache
 from ..core.model import Node
 from . import icons, theme
 from .dialogs import Command, CommandPalette, HelpDialog, QuickLook
@@ -45,6 +45,7 @@ class Workspace:
         self.complete = False
         self.then_select = None
         self.then_pick = None         # item to select (not open) once the tree is there
+        self.diff = None              # changes.Changes: what changed since the baseline scan
         self.loading = False          # reading the saved scan from disk
         self.from_cache = False       # showing a saved scan that has not been refreshed yet
         self.refresh_task = None      # background rescan that will replace the shown tree
@@ -330,14 +331,16 @@ class MainWindow(QMainWindow):
         ws.then_select = then_select
         self.workspaces[path] = ws
         self._evict_workspaces()
-        task = run_task(scancache.load, path)
+        task = run_task(changes.load_and_compare, path)
         ws.task = None
         ws.load_task = task
         task.done.connect(lambda res, w=ws: self._cache_loaded(w, res))
         task.failed.connect(lambda _msg, w=ws: self._cache_loaded(w, None))
         self.activate(ws, then_select)
 
-    def _cache_loaded(self, ws, res):
+    def _cache_loaded(self, ws, loaded):
+        res, diff = loaded if isinstance(loaded, tuple) else (loaded, None)
+        ws.diff = diff
         ws.loading = False
         ws.load_task = None
         if self.workspaces.get(ws.path) is not ws:
@@ -391,7 +394,7 @@ class MainWindow(QMainWindow):
         ws.refresh_task = None
         ws.refresh_job = None
         self.session_refreshed.add(ws.path)
-        run_task(scancache.save, res)
+        run_task(changes.save_and_compare, res, on_done=lambda ch, w=ws, r=res.root: self._set_diff(w, r, ch))
         if self.workspaces.get(ws.path) is not ws:
             return
         self._apply_changes(res.root, ws.changes)
@@ -415,6 +418,21 @@ class MainWindow(QMainWindow):
                        f"{fmt.size(res.root.size)})", "ok", ms=2500)
         self.sidebar.refresh_disk()
         self.update_scan_ui()
+
+    def _set_diff(self, ws, root, diff):
+        """A comparison with the baseline scan is ready (runs after every scan and when a saved scan opens)."""
+        if ws.root is not root:
+            return
+        ws.diff = diff
+        if ws is self.ws:
+            ex = self.explorer
+            ex.update_changes()
+            ex.treemap.invalidate()
+            ex.model.refresh()
+            ex.proxy.invalidate()
+            ex.resizeEvent(QResizeEvent(ex.size(), ex.size()))
+            if self.inspector.isVisible() and self.inspector.node is not None:
+                self.inspector.set_node(self.inspector.node)
 
     def _note_change(self, kind, paths):
         """Remember file operations made while a background refresh runs, to re-apply them afterwards."""
@@ -602,7 +620,7 @@ class MainWindow(QMainWindow):
         ws.complete = True
         ws.from_cache = False
         self.session_refreshed.add(ws.path)
-        run_task(scancache.save, res)
+        run_task(changes.save_and_compare, res, on_done=lambda ch, w=ws, r=res.root: self._set_diff(w, r, ch))
         label_ = self.place_label_path(ws.path)
         if ws is self.ws:
             self.toast(f"Scan complete: {fmt.num(res.root.nfiles)} files, {fmt.size(res.root.size)} "
@@ -1764,6 +1782,9 @@ class MainWindow(QMainWindow):
             Command("Discard Pile", "pile", lambda: self.switch_view(6), "7", "delete marked"),
             Command("Network", "globe", lambda: self.switch_view(7), "8", "smb sftp server share connect"),
             Command("Rescan", "refresh", self.rescan, "Ctrl R", "refresh reload"),
+            Command("Show Changes – what grew since the last snapshot" if self.explorer.lens == "size"
+                    else "Show Sizes", "clock", lambda: (self.switch_view(0), self.explorer.toggle_lens()), "C",
+                    "changes growth history diff delta new removed lens"),
             Command("New Tab", "plus", lambda: self.new_tab(), "Ctrl T", "tab open duplicate"),
             *([Command("Close Tab", "x", self.close_tab, "Ctrl W", "tab")] if len(self.tabs) > 1 else []),
             *([Command("Reopen Closed Tab", "left", self.reopen_closed_tab, "Ctrl Shift T", "tab undo")]

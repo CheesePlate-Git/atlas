@@ -13,7 +13,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QCheckBox, QComb
 from ..core import cleanup, duplicates, fmt, organizer, virus
 from ..core.model import Node
 from . import icons, theme
-from .models import NodeProxy, NodeTableModel, make_table, selected_nodes
+from .models import NodeProxy, NodeTableModel, make_table, remember_sort, selected_nodes
 from .widgets import (FilterEdit, PageHeader, Spinner, button, hbox, label, run_task, vbox)
 
 DAY = 86400
@@ -674,7 +674,7 @@ class LargeOldPage(Page):
         self.table = make_table(self.model, self.proxy)
         self.filter.target = self.table
         self.filter.textChanged.connect(self.proxy.setFilterFixedString)
-        self.table.sortByColumn(1, Qt.DescendingOrder)
+        remember_sort(self.table, main.settings, "large")
         self.table.activated.connect(lambda ix: self.main.open_selected())
         self.table.selectionModel().selectionChanged.connect(self._sel)
         self.table.setContextMenuPolicy(Qt.CustomContextMenu)
@@ -1342,7 +1342,7 @@ class PilePage(Page):
         self.proxy = NodeProxy()
         self.proxy.setSourceModel(self.model)
         self.table = make_table(self.model, self.proxy)
-        self.table.sortByColumn(1, Qt.DescendingOrder)
+        remember_sort(self.table, main.settings, "pile")
         self.table.selectionModel().selectionChanged.connect(self._sel)
         self.table.activated.connect(lambda ix: self.main.open_selected())
         self.table.setContextMenuPolicy(Qt.CustomContextMenu)

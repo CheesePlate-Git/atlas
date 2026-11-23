@@ -37,6 +37,13 @@ Scans run in the background, one per location: results appear while scanning, yo
 locations meanwhile (the scan keeps going), and cancel with Esc / the Cancel button / the spinner in the top bar. Quick Look (`Space`) plays videos and audio and shows all pages of PDFs; `Shift+↑↓`, `PgUp/PgDn`, `Home/End` scroll
 PDFs, text and folder previews.
 
+**Changes lens** (`c`, or *Size | Changes* next to the title): the treemap shows what changed instead of what is
+big – new files glow red-orange, grown folders amber, shrunk ones teal, everything unchanged fades to grey, and
+tiles read "+2.1 GB". A bar sums it up ("Home +4.2 GB since Nov 22 · 1,204 new files · 88 removed") and offers
+one-click chips that jump straight to where the growth actually happened; the list gets a sortable *Change*
+column and the details panel shows each item's change. Atlas compares against a baseline snapshot that moves
+forward at most every 12 hours, so "since" usually means yesterday.
+
 Scans are saved (`~/.cache/atlas-files/scans`), so every location you've opened before shows up instantly – also
 after a reboot. Each one is rescanned once per start in the background (the spinner in the top bar, "Updating …" in
 the header); the fresh result replaces the old one without moving your folder, selection, scroll position or filter.

@@ -121,6 +121,9 @@ QPushButton[variant="crumb"]:hover {{ color: {TEXT}; background: {CARD2}; }}
 QPushButton[variant="crumbLast"] {{ background: transparent; border: none; padding: 1px 3px; color: {TEXT}; font-weight: 600; font-size: 12px; }}
 QPushButton[variant="segment"] {{ background: transparent; border: none; border-radius: 6px; padding: 4px 12px; color: {TEXT2}; }}
 QPushButton[variant="segment"]:checked {{ background: {HOVER}; color: {TEXT}; }}
+QPushButton[variant="chip"] {{ background: rgba(255,179,64,0.10); border: 1px solid rgba(255,179,64,0.32); border-radius: 11px;
+    padding: 2px 11px; color: #ffd08a; font-size: 12px; }}
+QPushButton[variant="chip"]:hover {{ background: rgba(255,179,64,0.22); border-color: rgba(255,179,64,0.6); color: #fff1dc; }}
 QPushButton[variant="search"] {{ background: {CARD}; border: 1px solid {BORDER2}; border-radius: 8px; color: {TEXT3}; text-align: left; padding: 5px 10px; }}
 QPushButton[variant="search"]:hover {{ border-color: {TEXT3}; }}
 QPushButton[variant="action"] {{ background: {CARD2}; border: 1px solid {BORDER2}; border-radius: 7px; padding: 0px; min-height: 30px; }}

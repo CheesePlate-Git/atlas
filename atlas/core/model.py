@@ -15,7 +15,7 @@ class Cancelled(Exception):
 
 class Node:
     __slots__ = ("name", "parent", "size", "lsize", "mtime", "atime",
-                 "children", "nfiles", "ndirs", "flags")
+                 "children", "nfiles", "ndirs", "flags", "prev")
     DIR = 1
     LINK = 2
     DENIED = 4
@@ -32,6 +32,7 @@ class Node:
         self.children: list[Node] | None = [] if flags & Node.DIR else None
         self.nfiles = 0
         self.ndirs = 0
+        self.prev = -2     # size at the baseline scan; -1 = new since then, -2 = no baseline
 
     # ------------------------------------------------------------ props
     @property
