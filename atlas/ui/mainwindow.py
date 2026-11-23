@@ -4,7 +4,7 @@ from __future__ import annotations
 import os
 import time
 
-from PySide6.QtCore import QEvent, QFileSystemWatcher, QMimeData, QObject, Qt, QTimer, QUrl
+from PySide6.QtCore import QPoint, QEvent, QFileSystemWatcher, QMimeData, QObject, Qt, QTimer, QUrl
 from PySide6.QtGui import QGuiApplication, QKeyEvent, QKeySequence
 from PySide6.QtWidgets import (QSizePolicy, QAbstractItemView, QAbstractSpinBox, QApplication, QComboBox, QFrame, QHBoxLayout,
                                QLabel, QLineEdit, QMainWindow, QMenu, QMessageBox, QPlainTextEdit, QPushButton,
@@ -134,6 +134,7 @@ class MainWindow(QMainWindow):
         self.tabs: list[Tab] = []
         self.tab_i = 0
         self.closed_tabs: list[Tab] = []
+        self._pending_new = None   # (node, path) of a just-created file whose name is being typed
 
         # ---------------------------------------------------------------- layout
         self.sidebar = Sidebar()
@@ -251,6 +252,7 @@ class MainWindow(QMainWindow):
         self.settings_view = SettingsView(self)
         self.settings_view.changed.connect(self.apply_setting)
         self._setup_dnd()
+        self.explorer.table.itemDelegate().closeEditor.connect(self._name_editor_closed)
 
         # restore toggles
         self.inspector_on = self.settings.value("inspector", True, type=bool)
@@ -1178,8 +1180,14 @@ class MainWindow(QMainWindow):
     def rename_node(self, node: Node, new_name: str):
         old = node.path()
         new = os.path.join(os.path.dirname(old), new_name)
+        creating = self._pending_new is not None and self._pending_new[0] is node
         if os.path.lexists(new):
             self.toast(f"“{new_name}” already exists", "error")
+            if creating:
+                pend = self._pending_new
+                # reopen once the old editor is gone; keep it a pending new file so Esc still cancels
+                QTimer.singleShot(60, lambda: (setattr(self, "_pending_new", pend),
+                                               self._edit_name(node, new_name, select_all=True)))
             return
         try:
             os.rename(old, new)
@@ -1192,10 +1200,14 @@ class MainWindow(QMainWindow):
             self.pile.add([(new, size)])
         node.name = new_name
         self._note_change("dirs", [os.path.dirname(old)])
-        self.undo_stack.append(("rename", (new, old)))
         self.explorer.reload()
         self.explorer.select_node(node)
         self.explorer.treemap.invalidate()
+        if creating:
+            self._pending_new = None
+            self.toast(f"Created “{new_name}”", "ok", ms=2200)
+            return
+        self.undo_stack.append(("rename", (new, old)))
         self.toast(f"Renamed to “{new_name}”", "ok", "Undo  Ctrl+Z", self.undo, ms=3000)
 
     def rename_selected(self):
@@ -1215,12 +1227,143 @@ class MainWindow(QMainWindow):
         except OSError as e:
             self.toast(f"Could not create folder: {e}", "error")
             return
+        self._created(parent, path)
+
+    def new_file(self, starter=None, template: str | None = None, blank: bool = False):
+        """Create a file in the current folder and start naming it.
+
+        blank (Ctrl+N): an empty file whose whole name is selected – type name and extension, Enter
+        creates it, Esc cancels. From a starter/template only the part before the extension is selected."""
+        from ..core import newfile
+        if self.explorer.node is None:
+            return
+        if self.current_view != 0:
+            self.switch_view(0)
+        parent = self.explorer.node
+        try:
+            if blank:
+                path = organizer.unique_path(os.path.join(parent.path(), "New File"))
+                open(path, "x").close()
+            else:
+                path = newfile.create(parent.path(), starter, template)
+        except OSError as e:
+            self.toast(f"Could not create file: {e}", "error")
+            return
+        n = self._created(parent, path, select_all=blank)
+        if blank:
+            self._pending_new = (n, path)
+
+    def _created(self, parent, path, select_all=False):
         n = M.stat_node(path, parent)
-        n.size = 0
+        if n.is_dir:
+            n.size = 0
         M.attach(parent, n)
         self.explorer.reload()
+        self._edit_name(n, n.name, select_all=select_all)
+        return n
+
+    def _edit_name(self, n, text, select_all=False):
+        """Open the inline name editor for a node (whole name, or only the part before the extension)."""
         self.explorer.select_node(n)
-        self.explorer.table.edit(self.explorer.table.currentIndex().siblingAtColumn(0))
+        t = self.explorer.table
+        t.setFocus()
+        t.edit(t.currentIndex().siblingAtColumn(0))
+        stem = len(text) if select_all or n.is_dir or n.name.startswith(".") else len(os.path.splitext(text)[0])
+
+        def select():
+            ed = QApplication.focusWidget()
+            if isinstance(ed, QLineEdit) and ed.parent() is not None:
+                if ed.text() != text:
+                    ed.setText(text)
+                ed.setSelection(0, stem)
+        QTimer.singleShot(0, select)
+        QTimer.singleShot(40, select)
+
+    def _name_editor_closed(self, _editor, hint):
+        """Esc while naming a new file (Ctrl+N) cancels it: the still-empty file is removed again."""
+        from PySide6.QtWidgets import QAbstractItemDelegate
+        QTimer.singleShot(0, self._refocus_list)
+        pend = self._pending_new
+        if pend is None:
+            return
+        node, path = pend
+        if hint != QAbstractItemDelegate.RevertModelCache:
+            QTimer.singleShot(0, lambda: setattr(self, "_pending_new", None)
+                              if self._pending_new is pend and not self._name_editing() else None)
+            return
+        self._pending_new = None
+        try:
+            if node.name == os.path.basename(path) and os.path.getsize(path) == 0:
+                os.remove(path)
+                if node.parent is not None:
+                    M.detach(node)
+                self.explorer.reload()
+        except OSError:
+            pass
+
+    def _refocus_list(self):
+        """After renaming (F2, new file/folder) keep the keyboard in the list, not wherever Qt put it."""
+        if self.current_view == 0 and not self._name_editing():
+            self.explorer.table.setFocus()
+
+    def _name_editing(self):
+        return isinstance(QApplication.focusWidget(), QLineEdit) and \
+            self.explorer.table.isAncestorOf(QApplication.focusWidget())
+
+    def fill_create_menu(self, m: QMenu):
+        """Folder, file starters and ~/Templates – each with a letter, so Ctrl+N, T makes a text file."""
+        from ..core import newfile
+        m.addAction(icons.icon("folder"), "&Folder\tCtrl+Shift+N", self.new_folder)
+        m.addAction(icons.icon("file"), "&New File …\tCtrl+N", lambda: self.new_file(blank=True))
+        m.addSeparator()
+        for st in newfile.STARTERS:
+            title = st.title.replace(st.key, "&" + st.key, 1) if st.key in st.title else f"{st.title} (&{st.key})"
+            m.addAction(icons.icon(st.icon), f"{title}\t{os.path.splitext(st.name)[1] or 'no ext.'}",
+                        lambda st=st: self.new_file(st))
+        tpl = newfile.user_templates()
+        if tpl:
+            m.addSeparator()
+            for i, t in enumerate(tpl):
+                acc = f"&{i + 1} " if i < 9 else ""
+                m.addAction(icons.icon("file"), f"{acc}{os.path.basename(t).replace('&', '&&')}",
+                            lambda t=t: self.new_file(template=t))
+        m.addSeparator()
+        m.addAction(icons.icon("folder"), "Open Templates Folder",
+                    lambda: (os.makedirs(newfile.templates_dir(), exist_ok=True), self.new_tab(newfile.templates_dir())))
+
+    def create_menu(self, pos=None):
+        """Ctrl+N: the Create New menu, next to the current row."""
+        if self.explorer.node is None:
+            return
+        if self.current_view != 0:
+            self.switch_view(0)
+        m = QMenu(self)
+        m.setTitle("Create New")
+        self.fill_create_menu(m)
+        if pos is None:
+            t = self.explorer.table
+            ix = t.currentIndex()
+            r = t.visualRect(ix) if ix.isValid() else t.viewport().rect().adjusted(0, 0, 0, -t.viewport().height() + 4)
+            pos = t.viewport().mapToGlobal(r.bottomLeft() + QPoint(24, 2))
+        m.exec(pos)
+
+    def background_menu(self, pos):
+        """Right-click on empty space in the list: create things here, paste, terminal."""
+        node = self.explorer.node
+        if node is None:
+            return
+        m = QMenu(self)
+        sub = m.addMenu(icons.icon("plus"), "Create New")
+        self.fill_create_menu(sub)
+        m.addAction(icons.icon("folder"), "New Folder\tCtrl+Shift+N", self.new_folder)
+        m.addAction(icons.icon("file"), "New File …\tCtrl+N", lambda: self.new_file(blank=True))
+        m.addSeparator()
+        if self.clipboard_paths or self._clipboard_has_files():
+            m.addAction(icons.icon("download"), "Paste\tCtrl+V", self.clipboard_paste)
+        m.addAction(icons.icon("link"), "Copy Folder Path", lambda: QGuiApplication.clipboard().setText(node.path()))
+        m.addAction(icons.icon("code"), "Open Terminal Here", lambda: self.open_terminal(node.path()))
+        m.addAction(icons.icon("refresh"), "Update\tCtrl+R", self.rescan)
+        m.exec(pos)
 
     def clipboard_set(self, move: bool):
         paths = self.selected_paths()
@@ -1696,7 +1839,8 @@ class MainWindow(QMainWindow):
         if explorer and not many:
             m.addAction(icons.icon("file"), "Rename\tF2", self.rename_selected)
         if explorer:
-            m.addAction(icons.icon("folder"), "New Folder\tCtrl+Shift+N", self.new_folder)
+            sub = m.addMenu(icons.icon("plus"), "Create New")
+            self.fill_create_menu(sub)
         m.addSeparator()
 
         # --- remove
@@ -1782,6 +1926,8 @@ class MainWindow(QMainWindow):
             Command("Toggle Sidebar", "sidebar", self.toggle_sidebar, "Ctrl B"),
             Command("Show/Hide Hidden Files", "eye", self.toggle_hidden, "."),
             Command("New Folder", "plus", self.new_folder, "Ctrl Shift N"),
+            Command("New File", "plus", lambda: self.new_file(blank=True), "Ctrl N", "create file touch"),
+            Command("New File from Template …", "doc", self.create_menu, "", "create text markdown script template"),
             Command("Undo", "undo", self.undo, "Ctrl Z"),
             Command("Keyboard Shortcuts", "keyboard", self.show_help, "?", "help keys"),
             Command("Settings", "settings", self.show_settings, "Ctrl ,", "preferences options preview default"),
@@ -1894,6 +2040,9 @@ class MainWindow(QMainWindow):
                 return True
             if key == Qt.Key_N and shift:
                 self.new_folder()
+                return True
+            if key == Qt.Key_N:
+                self.new_file(blank=True)
                 return True
             if key == Qt.Key_C:
                 self.clipboard_set(False)

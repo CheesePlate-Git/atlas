@@ -62,7 +62,7 @@ Press `?` in the app for the full list. The essentials:
   `e` show in folder, `y` copy path
 - `Ctrl+,` settings (content preview in treemap tiles and details panel, hidden files, layout, default file manager)
 - `x` discard pile, `Del` trash (undo with `Ctrl+Z`), `Shift+Del` delete permanently
-- `F2` rename, `Ctrl+C/X/V` copy/cut/paste, `Ctrl+Shift+N` new folder
+- `F2` rename, `Ctrl+C/X/V` copy/cut/paste, `Ctrl+Shift+N` new folder, `Ctrl+N` new file (type name and extension, `Enter` creates, `Esc` cancels). Right-click → *Create New* also offers starters (text, Markdown, Python/shell script, HTML, JSON) and your `~/Templates`
 - `g h` home, `g d` downloads, `g o` documents, `g s` whole computer, `g g`/`G` top/bottom
 - `t` treemap, `i` details panel, `Ctrl+B` sidebar, `.` hidden files, `Ctrl+R` rescan
 

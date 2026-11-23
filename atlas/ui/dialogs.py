@@ -712,6 +712,7 @@ SHORTCUTS = [
         ("F2", "Rename"),
         ("Ctrl C / X / V", "Copy / cut / paste"),
         ("Ctrl Shift N", "New folder"),
+        ("Ctrl N", "New file – type name and extension, Esc cancels"),
         ("Ctrl A", "Select all"),
         ("Ctrl Z", "Undo (trash, rename, sorting)"),
     ]),

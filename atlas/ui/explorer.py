@@ -112,8 +112,7 @@ class ExplorerPage(QWidget):
         self.table.selectionModel().selectionChanged.connect(self._on_selection)
         self.table.activated.connect(self._activate_index)
         self.table.setContextMenuPolicy(Qt.CustomContextMenu)
-        self.table.customContextMenuRequested.connect(
-            lambda pos: self.main.context_menu(self.selected_nodes(), self.table.viewport().mapToGlobal(pos)))
+        self.table.customContextMenuRequested.connect(self._table_menu)
 
         self.filter = FilterEdit("Filter current contents   /", self.table)
         self.filter.textChanged.connect(self._apply_filter)
@@ -472,6 +471,13 @@ class ExplorerPage(QWidget):
             self.show_node(n)
         else:
             self.main.open_paths([self.model.path_of(n)])
+
+    def _table_menu(self, pos):
+        gpos = self.table.viewport().mapToGlobal(pos)
+        if not self.table.indexAt(pos).isValid():
+            self.main.background_menu(gpos)  # empty space: create new files/folders, paste …
+        else:
+            self.main.context_menu(self.selected_nodes(), gpos)
 
     def _on_selection(self, *_):
         if self._suppress:
