@@ -66,7 +66,11 @@ def main():
     server.request.connect(win.handle_request)
     ipc.register_dbus(win.handle_request)
     win.show()
-    return app.exec()
+    code = app.exec()
+    from .ui.widgets import shutdown
+    if not shutdown():
+        os._exit(code)  # a worker is stuck in a slow file system call – don't wait for it
+    return code
 
 
 if __name__ == "__main__":

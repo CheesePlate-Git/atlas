@@ -37,6 +37,11 @@ Scans run in the background, one per location: results appear while scanning, yo
 locations meanwhile (the scan keeps going), and cancel with Esc / the Cancel button / the spinner in the top bar. Quick Look (`Space`) plays videos and audio and shows all pages of PDFs; `Shift+↑↓`, `PgUp/PgDn`, `Home/End` scroll
 PDFs, text and folder previews.
 
+Scans are saved (`~/.cache/atlas-files/scans`), so every location you've opened before shows up instantly – also
+after a reboot. Each one is rescanned once per start in the background (the spinner in the top bar, "Updating …" in
+the header); the fresh result replaces the old one without moving your folder, selection, scroll position or filter.
+`Ctrl+R` updates the current location the same way.
+
 Tabs work like in Dolphin: `Ctrl+T` new tab, `Ctrl+W` close, `Ctrl+Tab` / `Ctrl+PgUp/PgDn` switch,
 `Alt+1…9` jump, `Ctrl+Shift+T` reopen; middle-click a folder (list, treemap, sidebar) to open it in a background
 tab, drop files on a tab to copy/move them there. Each tab keeps its own scan, folder and history, and the tabs

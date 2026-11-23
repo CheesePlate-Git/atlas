@@ -694,7 +694,7 @@ SHORTCUTS = [
         ("i  ·  Ctrl I", "Toggle details panel"),
         ("Ctrl B", "Toggle sidebar"),
         (".", "Show/hide hidden files"),
-        ("Ctrl R  ·  F5", "Rescan"),
+        ("Ctrl R  ·  F5", "Update (rescan in the background)"),
         ("?  ·  F1", "This help"),
         ("Ctrl ,", "Settings (content preview …)"),
     ]),

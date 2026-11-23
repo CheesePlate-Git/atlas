@@ -15,6 +15,19 @@ from . import icons, theme
 _RUNNING: set = set()
 
 
+def shutdown(timeout_ms: int = 4000) -> bool:
+    """On exit: cancel background work and let it finish (e.g. a scan being saved). True if all stopped."""
+    import time
+    end = time.monotonic() + timeout_ms / 1000
+    for t in list(_RUNNING):
+        t.cancel()
+    for t in list(_RUNNING):
+        left = max(0, int((end - time.monotonic()) * 1000))
+        if t.isRunning() and not t.wait(left):
+            return False
+    return True
+
+
 class Task(QThread):
     progress = Signal(object)
     done = Signal(object)

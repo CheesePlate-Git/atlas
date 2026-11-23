@@ -239,12 +239,17 @@ class ExplorerPage(QWidget):
         if ws is not None and ws.task is not None:
             self.last_scan.cap.setText("Status")
             self.last_scan.set("Scanning …")
+        elif ws is not None and ws.refresh_task is not None:
+            self.last_scan.cap.setText("Updating …")
+            self.last_scan.set(fmt.date(info.finished_at) if info else "—")
+            self.last_scan.setToolTip("Showing the saved scan while the location is rescanned in the background")
         elif ws is not None and not ws.complete:
             self.last_scan.cap.setText("Status")
             self.last_scan.set("Cancelled – partial")
         else:
             self.last_scan.cap.setText("Last Scan")
             self.last_scan.set(fmt.date(info.finished_at) if info else "—")
+            self.last_scan.setToolTip("")
         drive = self.main.drive_for_path(tree.name)
         self.btn_eject.setVisible(drive is not None)
         if drive is not None:
@@ -272,6 +277,57 @@ class ExplorerPage(QWidget):
             self.proxy.invalidate()
         self.treemap.invalidate()
         self._update_count()
+
+    def swap_tree(self, root: Node):
+        """A background rescan finished: show the fresh tree in the same place, as if nothing happened."""
+        def remap(n):
+            if n is None:
+                return None
+            m = n if n.root() is root else root.find(n.path())
+            return m
+        path = self.node.path() if self.node is not None else root.name
+        node = root.find(path)
+        while node is None and path not in ("/", ""):
+            path = os.path.dirname(path)
+            node = root.find(path)
+        node = node or root
+        sel = [remap(n) for n in self.selected_nodes()]
+        sel = [n for n in sel if n is not None and n.parent is node]
+        cur_ix = self.table.currentIndex()
+        cur = remap(cur_ix.data(NODE_ROLE)) if cur_ix.isValid() else None
+        vs = self.table.verticalScrollBar().value()
+        ftxt = self.filter.text()
+        back = [m for m in (remap(n) for n in self.back_stack) if m is not None]
+        fwd = [m for m in (remap(n) for n in self.fwd_stack) if m is not None]
+        self._suppress = True
+        try:
+            self.node = None
+            self.show_node(node, push_history=False)
+            if ftxt:
+                self.filter.blockSignals(True)
+                self.filter.setText(ftxt)
+                self.filter.blockSignals(False)
+                self.proxy.setFilterFixedString(ftxt)
+            sm = self.table.selectionModel()
+            sm.clearSelection()
+            for n in sel:
+                for r in range(self.proxy.rowCount()):
+                    ix = self.proxy.index(r, 0)
+                    if ix.data(NODE_ROLE) is n:
+                        sm.select(ix, QItemSelectionModel.Select | QItemSelectionModel.Rows)
+                        if n is cur or cur is None:
+                            sm.setCurrentIndex(ix, QItemSelectionModel.NoUpdate)
+                        break
+            self.table.verticalScrollBar().setValue(vs)
+        finally:
+            self._suppress = False
+        self.back_stack, self.fwd_stack = back, fwd
+        self.update_stats()
+        self._update_count()
+        nodes = selected_nodes(self.table)
+        self.treemap.set_selected(nodes[0] if nodes else None)
+        self.main.inspect(nodes[0] if nodes else self.node, max(1, len(nodes)))
+        self.main.update_nav_buttons()
 
     def show_scan_bar(self, text, sub=""):
         if text is None:

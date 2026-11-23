@@ -10,7 +10,7 @@ from PySide6.QtWidgets import (QSizePolicy, QAbstractItemView, QAbstractSpinBox,
                                QLabel, QLineEdit, QMainWindow, QMenu, QMessageBox, QPlainTextEdit, QPushButton,
                                QStackedWidget, QTextEdit, QVBoxLayout, QWidget)
 
-from ..core import fileops, fmt, model as M, organizer
+from ..core import fileops, fmt, model as M, organizer, scancache
 from ..core.model import Node
 from . import icons, theme
 from .dialogs import Command, CommandPalette, HelpDialog, QuickLook
@@ -44,6 +44,14 @@ class Workspace:
         self.index = None
         self.complete = False
         self.then_select = None
+        self.then_pick = None         # item to select (not open) once the tree is there
+        self.loading = False          # reading the saved scan from disk
+        self.from_cache = False       # showing a saved scan that has not been refreshed yet
+        self.refresh_task = None      # background rescan that will replace the shown tree
+        self.refresh_job = None
+        self.refresh_loud = False
+        self.changes: list = []       # file operations made while the refresh was running
+        self.load_task = None
 
     @property
     def root(self):
@@ -114,6 +122,7 @@ class MainWindow(QMainWindow):
         self.settings = settings()
         self.pile = Pile()
         self.workspaces: dict[str, Workspace] = {}
+        self.session_refreshed: set[str] = set()   # locations rescanned since Atlas started
         self.ws: Workspace | None = None
         self.live_timer = QTimer(self, interval=600, timeout=self._live_tick)
         self.dup_groups = []
@@ -303,6 +312,141 @@ class MainWindow(QMainWindow):
     def scanning_workspaces(self):
         return [w for w in self.workspaces.values() if w.task is not None]
 
+    def open_location(self, path, then_select: str | None = None):
+        """Show a location: from memory, else instantly from its saved scan (then refreshed in the
+        background), else by scanning it."""
+        path = os.path.abspath(os.path.expanduser(path))
+        ws = self.workspaces.get(path)
+        if ws is not None:
+            self.activate(ws, then_select)
+            if ws.then_select is None and ws.root is None:
+                ws.then_select = then_select
+            return
+        if not scancache.exists(path):
+            self.start_scan(path, then_select)
+            return
+        ws = Workspace(path)
+        ws.loading = True
+        ws.then_select = then_select
+        self.workspaces[path] = ws
+        self._evict_workspaces()
+        task = run_task(scancache.load, path)
+        ws.task = None
+        ws.load_task = task
+        task.done.connect(lambda res, w=ws: self._cache_loaded(w, res))
+        task.failed.connect(lambda _msg, w=ws: self._cache_loaded(w, None))
+        self.activate(ws, then_select)
+
+    def _cache_loaded(self, ws, res):
+        ws.loading = False
+        ws.load_task = None
+        if self.workspaces.get(ws.path) is not ws:
+            return
+        if res is None or not os.path.isdir(ws.path):
+            self.start_scan(ws.path, ws.then_select, activate=ws is self.ws)
+            return
+        ws.info = res
+        ws.job.root = res.root
+        ws.complete = True
+        ws.from_cache = True
+        self._finish_ws(ws)
+        if ws.path not in self.session_refreshed:
+            self.refresh_ws(ws)  # once per app start: bring the saved scan up to date
+
+    # ---------------------------------------------------------------- background refresh
+    def refresh_ws(self, ws, loud=False):
+        """Rescan a location in the background while its current tree stays usable; swap when done."""
+        if ws.refresh_task is not None or ws.task is not None or ws.root is None:
+            if loud and ws.refresh_task is not None:
+                ws.refresh_loud = True
+            return
+        ws.refresh_job = M.ScanJob(ws.path)
+        ws.refresh_loud = loud
+        ws.changes = []
+        task = run_task(M.scan, ws.path, job=ws.refresh_job)
+        ws.refresh_task = task
+        task.done.connect(lambda res, w=ws, t=task: self._refresh_done(w, t, res))
+        task.failed.connect(lambda msg, w=ws, t=task: self._refresh_failed(w, t, msg))
+        self.live_timer.start()
+        self.update_scan_ui()
+        self.explorer.update_stats() if ws is self.ws else None
+
+    def refreshing_workspaces(self):
+        return [w for w in self.workspaces.values() if w.refresh_task is not None]
+
+    def _refresh_failed(self, ws, task, msg):
+        if ws.refresh_task is not task:
+            return
+        ws.refresh_task = None
+        ws.refresh_job = None
+        if msg != "cancelled" and ws.refresh_loud:
+            self.toast(f"Updating {self.place_label_path(ws.path)} failed: {msg}", "error")
+        self.update_scan_ui()
+        if ws is self.ws:
+            self.explorer.update_stats()
+
+    def _refresh_done(self, ws, task, res):
+        if ws.refresh_task is not task:
+            return
+        ws.refresh_task = None
+        ws.refresh_job = None
+        self.session_refreshed.add(ws.path)
+        run_task(scancache.save, res)
+        if self.workspaces.get(ws.path) is not ws:
+            return
+        self._apply_changes(res.root, ws.changes)
+        ws.changes = []
+        old = ws.root
+        ws.info = res
+        ws.job.root = res.root
+        ws.complete = True
+        ws.from_cache = False
+        ws.index = None
+        if ws is self.ws and old is not None:
+            self.explorer.swap_tree(res.root)
+            for p in self.pages:
+                if p is not self.explorer and p is not self.current_page():
+                    p.on_tree_changed()
+            self.pile.prune()
+        run_task(M.SearchIndex, res.root,
+                 on_done=lambda idx, w=ws: setattr(w, "index", idx) if idx.root is w.root else None)
+        if ws.refresh_loud:
+            self.toast(f"{self.place_label_path(ws.path)} is up to date ({fmt.num(res.root.nfiles)} files, "
+                       f"{fmt.size(res.root.size)})", "ok", ms=2500)
+        self.sidebar.refresh_disk()
+        self.update_scan_ui()
+
+    def _note_change(self, kind, paths):
+        """Remember file operations made while a background refresh runs, to re-apply them afterwards."""
+        for w in self.workspaces.values():
+            if w.refresh_task is not None:
+                w.changes.append((kind, list(paths)))
+
+    def _apply_changes(self, root, changes):
+        for kind, paths in changes:
+            for p in paths:
+                if kind == "removed":
+                    if not os.path.lexists(p):
+                        n = root.find(p)
+                        if n is not None and n.parent is not None:
+                            M.detach(n)
+                    continue
+                d = p
+                n = root.find(d)
+                while n is None and d not in ("/", ""):
+                    d = os.path.dirname(d)
+                    n = root.find(d)
+                if n is None or not n.is_dir or n.parent is None:
+                    continue
+                try:
+                    fresh = M.scan(d).root
+                except OSError:
+                    continue
+                parent = n.parent
+                fresh.name = n.name
+                M.detach(n)
+                M.attach(parent, fresh)
+
     def start_scan(self, path, then_select: str | None = None, activate=True):
         """(Re)scan a location in the background. Other running scans keep going."""
         path = os.path.abspath(os.path.expanduser(path))
@@ -330,7 +474,8 @@ class MainWindow(QMainWindow):
     def _evict_workspaces(self):
         while len(self.workspaces) > self.MAX_WORKSPACES:
             used = {t.ws_path for t in self.tabs}
-            idle = [w for w in self.workspaces.values() if w.task is None and w is not self.ws and w.path not in used]
+            idle = [w for w in self.workspaces.values() if w.task is None and w.load_task is None
+                    and w.refresh_task is None and w is not self.ws and w.path not in used]
             if not idle:
                 return
             old = min(idle, key=lambda w: w.last_used)
@@ -353,7 +498,9 @@ class MainWindow(QMainWindow):
             for p in self.pages:
                 p.on_tree_changed()
         self.explorer.treemap.live = ws.task is not None
-        if ws.root is None:
+        if ws.root is None and ws.loading:
+            self.explorer.treemap.set_message(f"Opening {self.place_label_path(ws.path)} …", "Loading the saved scan")
+        elif ws.root is None:
             self.explorer.treemap.set_message(f"Scanning {self.place_label_path(ws.path)} …", fmt.home_short(ws.path))
         else:
             self.explorer.treemap.set_message(None)
@@ -376,15 +523,20 @@ class MainWindow(QMainWindow):
             elif self.current_view == 0:
                 self.explorer.live_refresh()
         self.update_scan_ui()
-        if not self.scanning_workspaces():
+        if not self.scanning_workspaces() and not self.refreshing_workspaces():
             self.live_timer.stop()
 
     def update_scan_ui(self):
         running = self.scanning_workspaces()
-        if running:
+        updating = self.refreshing_workspaces()
+        if running or updating:
             self.scan_spinner.start()
-            self.scan_spinner.setToolTip("Scanning: " + ", ".join(self.place_label_path(w.path) for w in running)
-                                         + "\nClick to cancel or switch")
+            tip = []
+            if running:
+                tip.append("Scanning: " + ", ".join(self.place_label_path(w.path) for w in running))
+            if updating:
+                tip.append("Updating in the background: " + ", ".join(self.place_label_path(w.path) for w in updating))
+            self.scan_spinner.setToolTip("\n".join(tip) + "\nClick to cancel or switch")
         else:
             self.scan_spinner.stop()
         ws = self.ws
@@ -404,9 +556,17 @@ class MainWindow(QMainWindow):
 
     def scan_menu(self):
         running = self.scanning_workspaces()
-        if not running:
+        updating = self.refreshing_workspaces()
+        if not running and not updating:
             return
         m = QMenu(self)
+        for w in updating:
+            lbl = self.place_label_path(w.path)
+            m.addAction(icons.icon("refresh"), f"Updating {lbl} ({fmt.num(w.refresh_job.files)} files so far)")\
+                .setEnabled(False)
+            m.addAction(icons.icon("stop", theme.DANGER), f"Stop updating {lbl}", lambda w=w: w.refresh_task.cancel())
+        if updating and running:
+            m.addSeparator()
         for w in running:
             lbl = self.place_label_path(w.path)
             if w is not self.ws:
@@ -440,6 +600,9 @@ class MainWindow(QMainWindow):
         ws.task = None
         ws.info = res
         ws.complete = True
+        ws.from_cache = False
+        self.session_refreshed.add(ws.path)
+        run_task(scancache.save, res)
         label_ = self.place_label_path(ws.path)
         if ws is self.ws:
             self.toast(f"Scan complete: {fmt.num(res.root.nfiles)} files, {fmt.size(res.root.size)} "
@@ -466,6 +629,11 @@ class MainWindow(QMainWindow):
                 ws.then_select = None
                 if t is not None:
                     self.goto_node(t.parent if not t.is_dir else t, select=None if t.is_dir else t, switch=False)
+            if ws.then_pick:
+                t = ws.root.find(ws.then_pick)
+                ws.then_pick = None
+                if t is not None and t.parent is self.explorer.node:
+                    self.explorer.select_node(t)
             self.pile.prune()
         if ws.root is not None:
             run_task(M.SearchIndex, ws.root, on_done=lambda idx, w=ws: setattr(w, "index", idx) if idx.root is w.root else None)
@@ -474,8 +642,12 @@ class MainWindow(QMainWindow):
         self.update_nav_buttons()
 
     def rescan(self):
-        if self.ws is not None:
-            self.start_scan(self.ws.path)
+        ws = self.ws
+        if ws is not None and ws.root is not None and ws.task is None and ws.complete:
+            self.refresh_ws(ws, loud=True)
+            self.toast(f"Updating {self.place_label_path(ws.path)} in the background …", "info", ms=1800)
+        elif ws is not None:
+            self.start_scan(ws.path)
         else:
             self.start_scan(self.settings.value("last_root", os.path.expanduser("~")))
 
@@ -526,9 +698,9 @@ class MainWindow(QMainWindow):
                 self.goto_node(n if n.is_dir else n.parent, select=None if n.is_dir else n)
                 return
         if os.path.isdir(path):
-            self.start_scan(path)
+            self.open_location(path)
         elif os.path.exists(path):
-            self.start_scan(os.path.dirname(path), then_select=path)
+            self.open_location(os.path.dirname(path), then_select=path)
         else:
             self.toast(f"Not found: {path}", "error")
 
@@ -759,7 +931,7 @@ class MainWindow(QMainWindow):
             self.busy_spinner.stop()
             self._drive_sig = None
             self.refresh_drives()
-            self.start_scan(mp)
+            self.open_location(mp)
 
         def fail(msg):
             self.busy_spinner.stop()
@@ -922,6 +1094,7 @@ class MainWindow(QMainWindow):
             self.toast(f"{len(paths) - len(done)} item(s) could not be deleted (permissions?)", "error")
 
     def on_paths_removed(self, paths):
+        self._note_change("removed", paths)
         pathset = set(paths)
         for w in self.workspaces.values():
             if w is self.ws or w.root is None:
@@ -947,6 +1120,7 @@ class MainWindow(QMainWindow):
 
     def after_external_change(self, dirs):
         """Re-scan some directories that changed outside the tree helpers."""
+        self._note_change("dirs", dirs)
         if self.tree is None:
             return
         for d in sorted(set(dirs), key=len):
@@ -1017,6 +1191,7 @@ class MainWindow(QMainWindow):
             self.pile.remove([old])
             self.pile.add([(new, size)])
         node.name = new_name
+        self._note_change("dirs", [os.path.dirname(old)])
         self.undo_stack.append(("rename", (new, old)))
         self.explorer.reload()
         self.explorer.select_node(node)
@@ -1117,6 +1292,7 @@ class MainWindow(QMainWindow):
             idx = 0
         self.tabs = tabs
         self.tab_i = max(0, min(idx, len(tabs) - 1))
+        self.tabbar.blockSignals(True)  # adding the first tab would emit currentChanged(0)
         for i, t in enumerate(tabs):
             self.tabbar.add(self._tab_title(t), i)
         if start_path:
@@ -1130,7 +1306,6 @@ class MainWindow(QMainWindow):
             else:
                 self.tabs[hit].select = sel or self.tabs[hit].select
             self.tab_i = hit
-        self.tabbar.blockSignals(True)
         self.tabbar.setCurrentIndex(self.tab_i)
         self.tabbar.blockSignals(False)
         self._tabs_changed()
@@ -1186,8 +1361,10 @@ class MainWindow(QMainWindow):
             if ws is not None:
                 t.ws_path = ws.path
         if ws is None:
-            want = select if select and os.path.exists(select) else (path if path != t.ws_path else None)
-            self.start_scan(t.ws_path, then_select=want)
+            self.open_location(t.ws_path, then_select=path if path != t.ws_path else None)
+            ws = self.workspaces.get(t.ws_path)
+            if ws is not None and select and os.path.dirname(select) == path:
+                ws.then_pick = select
             return
         self.activate(ws)
         if ws.root is not None:
@@ -1196,8 +1373,12 @@ class MainWindow(QMainWindow):
             self.explorer.show_node(node, select=sel if sel is not None and sel.parent is node else None,
                                     push_history=False)
             root = ws.root
-            self.explorer.back_stack = [n for n in back if n.root() is root]
-            self.explorer.fwd_stack = [n for n in fwd if n.root() is root]
+
+            def remap(lst):
+                out = [n if n.root() is root else root.find(n.path()) for n in lst]
+                return [n for n in out if n is not None]
+            self.explorer.back_stack = remap(back)
+            self.explorer.fwd_stack = remap(fwd)
             self.explorer.focus_main()
         elif path != ws.path:
             ws.then_select = select or path
@@ -1851,4 +2032,6 @@ class MainWindow(QMainWindow):
         self._save_tabs()
         for w in self.scanning_workspaces():
             w.task.cancel()
+        for w in self.refreshing_workspaces():
+            w.refresh_task.cancel()
         super().closeEvent(e)
