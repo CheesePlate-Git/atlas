@@ -5,6 +5,7 @@ import html
 import os
 
 from PySide6.QtCore import QItemSelectionModel, QSize, Qt
+from PySide6.QtGui import QResizeEvent
 from PySide6.QtWidgets import (QBoxLayout, QSizePolicy, QHBoxLayout, QLabel, QMessageBox, QPushButton, QSplitter, QVBoxLayout, QWidget,
                                QFrame)
 
@@ -91,7 +92,18 @@ class ExplorerPage(QWidget):
         self.stats_box.setLayout(hbox(self.st_scanned, 26, self.st_files, 26, self.st_dirs, 26, self.st_warn, spacing=0))
         self.row2 = QBoxLayout(QBoxLayout.LeftToRight)
         self.row2.setSpacing(6)
+        self.git_lbl = QPushButton()
+        self.git_lbl.setObjectName("GitChip")
+        self.git_lbl.setCursor(Qt.PointingHandCursor)
+        self.git_lbl.setFocusPolicy(Qt.NoFocus)
+        self.git_lbl.setStyleSheet(f"QPushButton#GitChip {{ background: {theme.CARD}; border: 1px solid {theme.BORDER2}; "
+                                   f"border-radius: 9px; padding: 1px 9px; color: {theme.TEXT2}; font-size: 12px; }}"
+                                   f"QPushButton#GitChip:hover {{ border-color: {theme.ACCENT}; color: {theme.TEXT}; "
+                                   f"background: {theme.CARD2}; }}")
+        self.git_lbl.clicked.connect(lambda: self.main.open_git())
+        self.git_lbl.hide()
         self.row2.addWidget(self.crumbs, 1)
+        self.row2.addWidget(self.git_lbl)
         self.row2.addWidget(self.stats_box)
         hl.addLayout(self.row2)
 
@@ -104,9 +116,10 @@ class ExplorerPage(QWidget):
         self.treemap.contextRequested.connect(lambda n, pos: self.main.context_menu([n], pos))
 
         # table ------------------------------------------------------------
-        self.model = NodeTableModel(["name", "size", "share", "kind", "files", "mtime"], main.pile, editable=True)
+        self.model = NodeTableModel(["name", "git", "size", "share", "kind", "files", "mtime"], main.pile, editable=True)
         self.model.renameRequested.connect(self.main.rename_node)
         self.proxy = NodeProxy()
+        self.proxy.hidden_last = main.settings.value("hidden_last", False, type=bool)
         self.proxy.setSourceModel(self.model)
         self.table = make_table(self.model, self.proxy)
         remember_sort(self.table, main.settings, "explorer")
@@ -126,7 +139,9 @@ class ExplorerPage(QWidget):
         self.count_lbl.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         self.count_lbl.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         self.count_lbl.setMinimumWidth(60)
-        list_head.setLayout(hbox(self.contents_lbl, 6, self.filter, 1, self.count_lbl,
+        from .filetable import SelectionBar
+        self.sel_bar = SelectionBar(self.table, lambda n: n.size)
+        list_head.setLayout(hbox(self.contents_lbl, 6, self.filter, 1, self.sel_bar, self.count_lbl,
                                  margins=(18, 6, 18, 4)))
         list_panel = QWidget()
         list_panel.setLayout(vbox(list_head, self.table, spacing=0))
@@ -225,6 +240,8 @@ class ExplorerPage(QWidget):
             hide.add("mtime")
         if w < 480:
             hide.add("share")
+        if self.model.git is None or not self.main.settings.value("git/column", True, type=bool):
+            hide.add("git")
         for i, c in enumerate(cols):
             self.table.setColumnHidden(i, c in hide)
 
@@ -356,6 +373,22 @@ class ExplorerPage(QWidget):
         self.main.inspect(nodes[0] if nodes else self.node, max(1, len(nodes)))
         self.main.update_nav_buttons()
 
+    def set_git(self, st):
+        """Git status for the folder shown (None = not in a repository)."""
+        self.model.git = st
+        if st is None:
+            self.git_lbl.hide()
+        else:
+            ab = (f" ↑{st.ahead}" if st.ahead else "") + (f" ↓{st.behind}" if st.behind else "")
+            ch = f" · {st.changed} changed" if st.changed else " · clean"
+            self.git_lbl.setText(f"⎇ {st.branch or 'detached'}{ab}{ch}")
+            self.git_lbl.setToolTip(f"Git repository: {fmt.home_short(st.root)} – click for the Git panel (Ctrl+G)\n"
+                                    "Git column: M modified · A added · U untracked · D deleted · R renamed · "
+                                    "C conflict · • folder contains changes")
+            self.git_lbl.show()
+        self.model.refresh()
+        self.resizeEvent(QResizeEvent(self.size(), self.size()))
+
     def update_archive_bar(self):
         ws = self.main.ws
         on = ws is not None and ws.archive and ws.root is not None
@@ -440,6 +473,7 @@ class ExplorerPage(QWidget):
         else:
             self.main.inspect(node)
         self.update_archive_bar()
+        self.main.request_git(node)
         self.main.update_nav_buttons()
 
     def reload(self):
@@ -508,7 +542,8 @@ class ExplorerPage(QWidget):
             self.main.device_action("eject" if drive.removable else "unmount", drive.path)
 
     def handle_key(self, key, mods, text) -> bool:
-        if key == Qt.Key_Escape and self.main.ws is not None and self.main.ws.task is not None:
+        if key == Qt.Key_Escape and self.main.ws is not None and self.main.ws.task is not None \
+                and not self.model.cut and not self.table.multi():   # marks and a cut are cleared first
             self.main.cancel_scan()
             return True
         if key in (Qt.Key_Backspace,) or text == "h" or (key == Qt.Key_Left and not mods):
@@ -582,9 +617,7 @@ class ExplorerPage(QWidget):
         sel = len(self.table.selectionModel().selectedRows()) if self.table.selectionModel() else 0
         total = sum(self.proxy.index(r, 0).data(NODE_ROLE).size for r in range(n)) if n < 5000 else 0
         txt = f"{fmt.num(n)} items · {fmt.size(total)}"
-        if sel > 1:
-            sz = sum(x.size for x in selected_nodes(self.table))
-            txt = f"{sel} selected · {fmt.size(sz)}   —   " + txt
+        self.sel_bar.refresh(selected_nodes(self.table) if sel > 1 else None)
         self.count_lbl.setText(txt)
 
     def _show_warnings(self):

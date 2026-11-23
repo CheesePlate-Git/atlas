@@ -13,11 +13,13 @@ from . import icons, theme
 
 SORT_ROLE = Qt.UserRole
 NODE_ROLE = Qt.UserRole + 1
+CUT_ROLE = Qt.UserRole + 2   # True while the item is cut (Ctrl+X) and waiting to be pasted
 
 COLUMNS = {
     "name": "Name",
     "size": "Allocated",
     "share": "Share",
+    "git": "Git",
     "kind": "Kind",
     "files": "Files",
     "mtime": "Modified",
@@ -30,8 +32,15 @@ def display_name(n: Node) -> str:
     return os.path.basename(n.name.rstrip(os.sep)) or n.name if n.parent is None else n.name
 
 
+GIT_COLORS = {"M": "#ffb340", "A": "#30d158", "U": "#30d158", "D": "#ff453a", "R": "#64d2ff", "C": "#ff453a",
+              "•": "#c69a52"}
+GIT_NAMES = {"M": "Modified", "A": "Added (staged)", "U": "Untracked – new, not in Git yet", "D": "Deleted",
+             "R": "Renamed", "C": "Conflict", "•": "Contains changes"}
+
+
 class NodeTableModel(QAbstractTableModel):
     renameRequested = Signal(object, str)
+    cut: set[str] = set()   # shared by every list: paths cut with Ctrl+X (drawn greyed out until pasted)
 
     def __init__(self, columns, pile=None, editable=False):
         super().__init__()
@@ -41,6 +50,7 @@ class NodeTableModel(QAbstractTableModel):
         self.editable = editable
         self.ref_size = 1
         self.ref_node = None  # if set, shares are relative to this node's (possibly growing) size
+        self.git = None       # gitstatus.Status for the folder shown, if it is inside a repository
         self._paths: dict[int, str] = {}
         self._mono = QFont(theme.FONT)
         self._strike = QFont(theme.FONT)
@@ -100,6 +110,8 @@ class NodeTableModel(QAbstractTableModel):
         col = self.columns[index.column()]
         if role == NODE_ROLE:
             return n
+        if role == CUT_ROLE:
+            return bool(self.cut) and self.path_of(n) in self.cut
         if role == Qt.DisplayRole:
             if col == "name":
                 return display_name(n)
@@ -107,6 +119,8 @@ class NodeTableModel(QAbstractTableModel):
                 return fmt.size(n.size)
             if col == "share":
                 return fmt.pct(min(1.0, n.size / self.ref_total()))
+            if col == "git":
+                return self._git(n)
             if col == "kind":
                 return fmt.kind_label(n.name, n.is_dir, n.is_link)
             if col == "files":
@@ -124,6 +138,8 @@ class NodeTableModel(QAbstractTableModel):
                 return (0 if n.is_dir else 1, display_name(n).lower())
             if col in ("size", "share"):
                 return n.size
+            if col == "git":
+                return {"C": 0, "M": 1, "A": 2, "R": 3, "D": 4, "U": 5, "•": 6}.get(self._git(n), 9)
             if col == "kind":
                 return fmt.kind_label(n.name, n.is_dir).lower()
             if col == "files":
@@ -139,8 +155,12 @@ class NodeTableModel(QAbstractTableModel):
                 return icons.icon("lock", theme.TEXT3, 16)
             return icons.node_icon(n.is_dir, None if n.is_dir else fmt.category(n.name))
         elif role == Qt.ForegroundRole:
+            if self.cut and self.path_of(n) in self.cut:
+                return QColor(theme.TEXT3)
             if self.pile is not None and self.pile.contains(self.path_of(n)):
                 return QColor("#ff8a82")
+            if col == "git":
+                return QColor(GIT_COLORS.get(self._git(n), theme.TEXT3))
             if col != "name":
                 return QColor(theme.TEXT2)
             if n.denied or (n.parent is not None and n.name.startswith(".")):
@@ -148,6 +168,10 @@ class NodeTableModel(QAbstractTableModel):
         elif role == Qt.FontRole and col == "name":
             if self.pile is not None and self.pile.contains(self.path_of(n)):
                 return self._strike
+        elif role == Qt.TextAlignmentRole and col == "git":
+            return int(Qt.AlignCenter)
+        elif role == Qt.ToolTipRole and col == "git":
+            return GIT_NAMES.get(self._git(n), "")
         elif role == Qt.ToolTipRole:
             if col in ("name", "location"):
                 tip = self.path_of(n)
@@ -157,6 +181,16 @@ class NodeTableModel(QAbstractTableModel):
                     tip += "\nOn the discard pile"
                 return tip
         return None
+
+    def _git(self, n) -> str:
+        g = self.git
+        if g is None:
+            return ""
+        p = self.path_of(n)
+        code = g.files.get(p)
+        if code:
+            return code
+        return "•" if n.is_dir and p in g.dirs else ""
 
     def setData(self, index, value, role=Qt.EditRole):
         if role != Qt.EditRole or self.columns[index.column()] != "name":
@@ -169,14 +203,29 @@ class NodeTableModel(QAbstractTableModel):
         return True
 
 
+def is_hidden(n: Node) -> bool:
+    return n.parent is not None and n.name.startswith(".")
+
+
 class NodeProxy(QSortFilterProxyModel):
     def __init__(self):
         super().__init__()
         self.setSortRole(SORT_ROLE)
         self.setFilterCaseSensitivity(Qt.CaseInsensitive)
         self.setFilterKeyColumn(0)
+        self.hidden_last = False   # dot files and folders below everything else, whatever the sort
+
+    def set_hidden_last(self, on: bool):
+        if on != self.hidden_last:
+            self.hidden_last = on
+            self.invalidate()
 
     def lessThan(self, a, b):
+        if self.hidden_last:
+            ha, hb = is_hidden(a.data(NODE_ROLE)), is_hidden(b.data(NODE_ROLE))
+            if ha != hb:
+                # Qt flips the result for descending order, so flip it here too to stay at the bottom
+                return hb if self.sortOrder() == Qt.AscendingOrder else ha
         va = a.data(SORT_ROLE)
         vb = b.data(SORT_ROLE)
         try:
@@ -217,7 +266,8 @@ class ShareDelegate(QStyledItemDelegate):
 
 
 def make_table(model, proxy=None, stretch_col=0, widths=None) -> QTableView:
-    t = QTableView()
+    from .filetable import GUTTER, FileTable, NameDelegate
+    t = FileTable()
     t.setModel(proxy or model)
     t.setShowGrid(False)
     t.setAlternatingRowColors(True)
@@ -244,7 +294,7 @@ def make_table(model, proxy=None, stretch_col=0, widths=None) -> QTableView:
     h.setMinimumSectionSize(50)
     cols = model.columns
     widths = widths or {}
-    defaults = {"size": 100, "share": 120, "kind": 150, "files": 90, "mtime": 160, "used": 130, "location": 260}
+    defaults = {"git": 44, "size": 100, "share": 120, "kind": 150, "files": 90, "mtime": 160, "used": 130, "location": 260}
     for i, c in enumerate(cols):
         if i == stretch_col:
             h.setSectionResizeMode(i, QHeaderView.Stretch)
@@ -252,6 +302,9 @@ def make_table(model, proxy=None, stretch_col=0, widths=None) -> QTableView:
             h.resizeSection(i, widths.get(c, defaults.get(c, 120)))
     if "share" in cols:
         t.setItemDelegateForColumn(cols.index("share"), ShareDelegate(t))
+    if "name" in cols:
+        t.gutter = GUTTER       # room left of the names to click-mark and lasso rows
+        t.setItemDelegateForColumn(cols.index("name"), NameDelegate(t))
     return t
 
 

@@ -42,6 +42,43 @@ after a reboot. Each one is rescanned once per start in the background (the spin
 the header); the fresh result replaces the old one without moving your folder, selection, scroll position or filter.
 `Ctrl+R` updates the current location the same way.
 
+**Dual view** (`F3`): a second folder next to the current one – `F5` copies and `F6` moves the selection to the
+other side, `Tab` switches sides; Delete, `Ctrl+C/V`, Space, right-click and drag & drop work on both sides.
+
+**Copying & moving** runs in the background with a progress panel (size, speed, time left, *Cancel* – nothing
+half-copied is left behind). When names already exist Atlas asks: *Keep Both*, *Replace* (old ones go to the
+trash) or *Skip*.
+
+**Batch rename** (`F2` with several items): a name pattern with `{name}`, `{n}` (numbering with start and
+digits), `{date}`, `{parent}`, find & replace (optionally regex), case and a new extension – with a live preview
+that flags clashes. `Ctrl+Z` undoes the whole batch.
+
+**Selecting several items**: every list has a small margin left of the names with a check circle – click it
+to mark or unmark a row without losing the others, drag in it (or in the empty space below the rows) to lasso
+a range; lassoing adds to what's marked, starting on a marked row unmarks. `Shift+↑/↓` marks, and when you let go
+of Shift the marks stay: the arrows then only move the cursor (a blue ring) and the next `Shift+↑/↓` marks
+another range on top. `Insert` marks the row under the cursor and moves on, `Ctrl+Space` toggles it, `Ctrl+Click`
+works as usual, and tapping `Shift` on its own while the mouse is over a row marks that row too (tap
+again to unmark). While more than one item is marked a bar shows the count and size with *All*, *Invert* and
+*Clear*; `Esc` clears back to the row under the cursor.
+
+**Git**: inside a repository the list gets a *Git* column (M modified, A added, U untracked, D deleted,
+R renamed, C conflict, • folder contains changes) and the header shows the branch with ahead/behind and the
+number of changed files. Click that chip (or `Ctrl+G`) for the Git panel:
+
+- *Overview* – branch and upstream, working tree, last commit, remote, recent commits with the graph and the
+  files changed most recently (double-click shows one in Atlas)
+- *Changes* – stage / unstage (`Space`), diff preview, discard, stash and pop, commit (`Ctrl+Enter`),
+  *Commit & Push*, amend
+- *History* – the commit graph of all branches (or only the current one, or only the folder you're in), details
+  of each commit; right-click to copy the hash, branch from it, check it out, revert it or open it on GitHub
+- *Files* – the newest commit that touched each file and folder here
+- *Branches* – switch (`Enter`), create, merge, delete; remotes with their URLs
+- *Settings* – Git column on/off, count untracked files, fetch when the panel opens, pull with rebase
+
+*Fetch*, *Pull* and *Push* are at the top (they run in the background in the operations panel; a branch without
+upstream is pushed with `-u`), *Remote* opens the repository in the browser. Keys `1`–`6` switch the tabs.
+
 **Archives** (zip, tar.gz/xz/bz2/zst, 7z, rar, iso …): `Enter` opens an archive inside Atlas like a read-only
 folder – list, map, Quick Look, `Enter` opens a file from a temporary copy, drag items out or `Ctrl+C` and
 `Ctrl+V` them into a folder to extract them; `Backspace` at the top leaves. `Ctrl+E` *Extract Here* unpacks into
@@ -70,9 +107,12 @@ Press `?` in the app for the full list. The essentials:
   `e` show in folder, `y` copy path
 - `Ctrl+,` settings (content preview in treemap tiles and details panel, hidden files, layout, default file manager)
 - `x` discard pile, `Del` trash (undo with `Ctrl+Z`), `Shift+Del` delete permanently
-- `F2` rename, `Ctrl+C/X/V` copy/cut/paste, `Ctrl+Shift+N` new folder, `Ctrl+N` new file (type name and extension, `Enter` creates, `Esc` cancels). Right-click → *Create New* also offers starters (text, Markdown, Python/shell script, HTML, JSON) and your `~/Templates`
+- `Shift+↑/↓` mark (marks stay after letting go of Shift), `Insert` mark and move on, `Esc` clear marks
+- `Ctrl+G` Git panel (changes, commit, graph, branches, pull/push)
+- `F2` rename, `Ctrl+C/X/V` copy/cut/paste (cut items are greyed out until you paste them, `Esc` cancels the cut), `Ctrl+Shift+N` new folder, `Ctrl+N` new file (type name and extension, `Enter` creates, `Esc` cancels). Right-click → *Create New* also offers starters (text, Markdown, Python/shell script, HTML, JSON) and your `~/Templates`
 - `g h` home, `g d` downloads, `g o` documents, `g s` whole computer, `g g`/`G` top/bottom
-- `t` treemap, `i` details panel, `Ctrl+B` sidebar, `.` hidden files, `Ctrl+R` rescan
+- `t` treemap, `i` details panel, `Ctrl+B` sidebar, `.` hidden files (Settings → *Hidden files at the bottom*
+  collects them below everything else), `Ctrl+R` rescan
 
 ## Command line
 

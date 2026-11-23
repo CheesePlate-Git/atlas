@@ -47,6 +47,7 @@ P = {
     "warning": '<path d="M12 3l10 18H2z"/><path d="M12 10v5M12 18h.01"/>',
     "archive": '<rect x="3" y="4" width="18" height="4" rx="1"/><path d="M5 8v11a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V8M10 12h4"/>',
     "app": '<rect x="4" y="4" width="7" height="7" rx="1.5"/><rect x="13" y="4" width="7" height="7" rx="1.5"/><rect x="4" y="13" width="7" height="7" rx="1.5"/><rect x="13" y="13" width="7" height="7" rx="1.5"/>',
+    "git": '<circle cx="6" cy="5.5" r="2.2"/><circle cx="6" cy="18.5" r="2.2"/><circle cx="18" cy="8" r="2.2"/><path d="M6 7.7v8.6M18 10.2c0 4-3 5.3-6.5 5.8-2.2.3-4 1-5.2 2.2"/>',
     "check": '<path d="M5 12l5 5 9-10"/>',
     "check_circle": '<circle cx="12" cy="12" r="9"/><path d="M8 12l3 3 5-6"/>',
     "x": '<path d="M6 6l12 12M18 6L6 18"/>',

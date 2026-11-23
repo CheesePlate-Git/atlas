@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import time
+from html import escape as html_escape
 
 from PySide6.QtCore import QPoint, QEvent, QFileSystemWatcher, QMimeData, QObject, Qt, QTimer, QUrl
 from PySide6.QtGui import QGuiApplication, QKeyEvent, QKeySequence
@@ -18,6 +19,8 @@ from .openwith import OpenWithDialog
 from .settings_view import SettingsView
 from . import ipc
 from .explorer import ExplorerPage
+from .filetable import FileTable
+from .models import NodeTableModel
 from .inspector import Inspector
 from .pages import CleanupPage, DuplicatesPage, LargeOldPage, NetworkPage, OrganizerPage, PilePage, VirusPage
 from .sidebar import Sidebar
@@ -129,6 +132,7 @@ class MainWindow(QMainWindow):
         self.dup_groups = []
         self.clipboard_paths: list[str] = []
         self.clipboard_move = False
+        QGuiApplication.clipboard().dataChanged.connect(self._clipboard_changed)
         self.undo_stack: list = []
         self.current_view = 0
         self.chord = None
@@ -227,9 +231,21 @@ class MainWindow(QMainWindow):
         self.tabbar.menuRequested.connect(self._tab_menu)
         self.tabstrip.hide()
         cl.addWidget(self.tabstrip)
+        from PySide6.QtWidgets import QSplitter
+        from .pane import SidePane
+        self.active_side = "left"
+        self.pane = SidePane(self)
+        self.pane.hide()
+        self.center_split = QSplitter(Qt.Horizontal)
+        self.center_split.setChildrenCollapsible(False)
+        self.center_split.setHandleWidth(1)
+        self.center_split.addWidget(self.stack)
+        self.center_split.addWidget(self.pane)
+        self.center_split.setStretchFactor(0, 1)
+        self.center_split.setStretchFactor(1, 1)
         content = QHBoxLayout()
         content.setSpacing(0)
-        content.addWidget(self.stack, 1)
+        content.addWidget(self.center_split, 1)
         content.addWidget(self.inspector)
         cl.addLayout(content, 1)
 
@@ -246,14 +262,23 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(root)
 
         self.toast_w = Toast(self)
+        from .ops import OpsPanel
+        self.ops = OpsPanel(self)
         self.palette = CommandPalette(self)
         self.quicklook = QuickLook(self)
         self.help = HelpDialog(self)
         self.open_with = OpenWithDialog(self)
         self.settings_view = SettingsView(self)
+        from .rename import BatchRename
+        self.batch_rename = BatchRename(self)
+        from .gitpanel import GitPanel
+        self.git_panel = GitPanel(self)
         self.settings_view.changed.connect(self.apply_setting)
         self._setup_dnd()
-        self.explorer.table.itemDelegate().closeEditor.connect(self._name_editor_closed)
+        self._setup_pane()
+        # the name column has its own delegate (selection gutter), the inline rename editor comes from it
+        self.explorer.table.itemDelegateForColumn(self.explorer.model.columns.index("name")).closeEditor.connect(
+            self._name_editor_closed)
 
         # restore toggles
         self.inspector_on = self.settings.value("inspector", True, type=bool)
@@ -462,7 +487,9 @@ class MainWindow(QMainWindow):
             if msg != "cancelled":
                 self.toast(f"Extraction failed: {msg}", "error", "Open in Ark", lambda: archives.open_in_ark(arcs[0]),
                            ms=7000)
-        run_task(work, on_done=done, on_fail=fail)
+        task = run_task(work, on_done=done, on_fail=fail)
+        self.ops.add(f"Extracting {os.path.basename(arcs[0]) if len(arcs) == 1 else f'{len(arcs)} archives'}",
+                     task, "download", determinate=False)
 
     def extract_members(self, paths, dest):
         """Copy items out of an archive into a real folder (paste, drop, "Extract Selected")."""
@@ -491,7 +518,8 @@ class MainWindow(QMainWindow):
             self.busy_spinner.stop()
             if msg != "cancelled":
                 self.toast(f"Extraction failed: {msg}", "error")
-        run_task(work, on_done=done, on_fail=fail)
+        task = run_task(work, on_done=done, on_fail=fail)
+        self.ops.add(f"Extracting {sum(len(v) for v in groups.values())} item(s)", task, "download", determinate=False)
 
     def compress_with_ark(self, paths=None):
         paths = paths or self.selected_paths()
@@ -521,7 +549,8 @@ class MainWindow(QMainWindow):
             self.busy_spinner.stop()
             if msg != "cancelled":
                 self.toast(f"Compressing failed: {msg}", "error")
-        run_task(archives.compress, paths, out, on_done=done, on_fail=fail)
+        task = run_task(archives.compress, paths, out, on_done=done, on_fail=fail)
+        self.ops.add(f"Compressing into {os.path.basename(out)}", task, "archive", determinate=False, unit="items")
 
     def open_location(self, path, then_select: str | None = None):
         """Show a location: from memory, else instantly from its saved scan (then refreshed in the
@@ -945,6 +974,8 @@ class MainWindow(QMainWindow):
         idx = max(0, min(idx, len(self.pages) - 1))
         self.current_view = idx
         self.stack.setCurrentIndex(idx)
+        if hasattr(self, "pane"):
+            self.pane.setVisible(idx == 0 and self.settings.value("dual", False, type=bool))
         page = self.pages[idx]
         self.view_title.setText(VIEW_NAMES[idx])
         self.sidebar.set_active_view(idx)
@@ -991,7 +1022,8 @@ class MainWindow(QMainWindow):
 
     def _update_inspector_visibility(self):
         compact = self.width() < self.COMPACT_INSPECTOR and not getattr(self, "_insp_forced", False)
-        self.inspector.setVisible(self.inspector_on and self.current_page().uses_inspector and not compact)
+        dual = hasattr(self, "pane") and self.pane.isVisible()
+        self.inspector.setVisible(self.inspector_on and self.current_page().uses_inspector and not compact and not dual)
 
     def toggle_inspector(self):
         compact = self.width() < self.COMPACT_INSPECTOR
@@ -1030,7 +1062,25 @@ class MainWindow(QMainWindow):
         on = not self.explorer.show_hidden
         self.settings.setValue("show_hidden", on)
         self.explorer.set_show_hidden(on)
+        if self.dual_on() and self.pane.path:
+            self.pane.load(self.pane.path, push=False)
+        self.settings_view.sync()
         self.toast("Showing hidden files" if on else "Hidden files are hidden", "info", ms=1800)
+
+    def hidden_last(self) -> bool:
+        return self.settings.value("hidden_last", False, type=bool)
+
+    def toggle_hidden_last(self):
+        on = not self.hidden_last()
+        self.settings.setValue("hidden_last", on)
+        for proxy in (self.explorer.proxy, self.pane.proxy):
+            proxy.set_hidden_last(on)
+        self.settings_view.sync()
+        if on and not self.explorer.show_hidden:
+            self.toggle_hidden()   # nothing to collect while they're not shown
+        else:
+            self.toast("Hidden files are collected at the bottom" if on else "Hidden files are sorted in normally",
+                       "info", ms=1800)
 
     def show_help(self):
         self.help.adjustSize()
@@ -1058,11 +1108,15 @@ class MainWindow(QMainWindow):
 
         if self.toast_w.isVisible():
             self.toast_w._place()
+        if self.ops.isVisible():
+            self.ops.place()
         if self.palette.isVisible():
             self.palette.open(self.palette.edit.text())
-        for ov in (self.open_with, self.settings_view):
+        for ov in (self.open_with, self.settings_view, self.batch_rename):
             if ov.isVisible():
                 ov.setGeometry(self.rect())
+        if self.git_panel.isVisible():
+            self.git_panel.place()
 
     def confirm(self, title, text, ok_text, permanent=False) -> bool:
         box = QMessageBox(self)
@@ -1084,6 +1138,8 @@ class MainWindow(QMainWindow):
 
     # ================================================================== selection helpers
     def selected(self) -> list[Node]:
+        if self.current_view == 0 and self.dual_on() and self.active_side == "right":
+            return self.pane.selected_nodes()
         return self.current_page().selected_nodes()
 
     def selected_paths(self) -> list[str]:
@@ -1091,6 +1147,8 @@ class MainWindow(QMainWindow):
 
     def move_selection(self, delta):
         v = self.current_page().main_view()
+        if self.current_view == 0 and self.dual_on() and self.active_side == "right":
+            v = self.pane.table
         if v is None:
             return
         key = Qt.Key_Down if delta > 0 else Qt.Key_Up
@@ -1252,7 +1310,8 @@ class MainWindow(QMainWindow):
         return best
 
     def overlay_open(self) -> bool:
-        return self.palette.isVisible() or self.open_with.isVisible() or self.settings_view.isVisible()
+        return (self.palette.isVisible() or self.open_with.isVisible() or self.settings_view.isVisible()
+                or self.batch_rename.isVisible() or self.git_panel.isVisible())
 
     def show_settings(self):
         self.settings_view.open()
@@ -1268,6 +1327,9 @@ class MainWindow(QMainWindow):
         elif key == "show_hidden":
             if on != self.explorer.show_hidden:
                 self.toggle_hidden()
+        elif key == "hidden_last":
+            if on != self.hidden_last():
+                self.toggle_hidden_last()
         elif key == "treemap":
             if on != self.treemap_on:
                 self.toggle_treemap()
@@ -1390,6 +1452,9 @@ class MainWindow(QMainWindow):
         self.explorer.reload()
         self.explorer.treemap.invalidate()
         self.sidebar.refresh_disk()
+        if self.dual_on():
+            self.pane.reload()
+        self._git_changed()
 
     def after_external_change(self, dirs):
         """Re-scan some directories that changed outside the tree helpers."""
@@ -1407,6 +1472,9 @@ class MainWindow(QMainWindow):
         self.explorer.reload()
         self.explorer.treemap.invalidate()
         self.sidebar.refresh_disk()
+        if self.dual_on():
+            self.pane.reload()
+        self._git_changed()
 
     def refresh_node(self, n: Node):
         path = n.path()
@@ -1439,6 +1507,19 @@ class MainWindow(QMainWindow):
             restored = [orig for orig, where in data if fileops.untrash(where, orig)]
             self.after_external_change([os.path.dirname(p) for p in restored])
             self.toast(f"{len(restored)} item(s) restored from trash", "ok")
+        elif kind == "renames":
+            try:
+                temps = []
+                for i, (new, old) in enumerate(data):
+                    tmp = os.path.join(os.path.dirname(new), f".atlas-undo-{os.getpid()}-{i}")
+                    os.rename(new, tmp)
+                    temps.append((tmp, old))
+                for tmp, old in temps:
+                    os.rename(tmp, old)
+                self.toast(f"{len(data)} rename(s) undone", "ok")
+            except OSError as e:
+                self.toast(str(e), "error")
+            self.after_external_change(list({os.path.dirname(o) for _, o in data}))
         elif kind == "rename":
             new, old = data
             try:
@@ -1485,11 +1566,43 @@ class MainWindow(QMainWindow):
         self.toast(f"Renamed to “{new_name}”", "ok", "Undo  Ctrl+Z", self.undo, ms=3000)
 
     def rename_selected(self):
-        if self.current_view != 0:
+        """F2: one item → rename in place; several → batch rename with pattern and preview."""
+        nodes = self.selected()
+        if not nodes:
             return
-        ix = self.explorer.table.currentIndex()
-        if ix.isValid():
-            self.explorer.table.edit(ix.siblingAtColumn(0))
+        paths = [n.path() for n in nodes]
+        if self.is_virtual(paths):
+            self._read_only()
+            return
+        if len(nodes) > 1:
+            self.batch_rename.open_for(nodes)
+            return
+        if self.current_view == 0 and self.dual_on() and self.active_side == "right":
+            t = self.pane.table
+        elif self.current_view == 0:
+            t = self.explorer.table
+        else:
+            t = self.current_page().main_view()
+            if not hasattr(t, "edit"):
+                return
+        ix = t.currentIndex()
+        if ix.isValid() and self.current_view == 0:
+            t.edit(ix.siblingAtColumn(0))
+
+    def batch_renamed(self, done):
+        """After a batch rename: refresh, keep the renamed items selected, offer undo."""
+        if not done:
+            return
+        self.undo_stack.append(("renames", done))
+        self.undo_stack = self.undo_stack[-30:]
+        for new, old in done:
+            if self.pile.contains(old):
+                size = self.pile.items[old]
+                self.pile.remove([old])
+                self.pile.add([(new, size)])
+        self._note_change("dirs", list({os.path.dirname(n) for n, _ in done}))
+        self.after_external_change(list({os.path.dirname(n) for n, _ in done}))
+        self.toast(f"Renamed {len(done)} item(s)", "ok", "Undo  Ctrl+Z", self.undo, ms=4000)
 
     def new_folder(self):
         if self.current_view != 0 or self.explorer.node is None:
@@ -1661,13 +1774,47 @@ class MainWindow(QMainWindow):
             return
         self.clipboard_paths = paths
         self.clipboard_move = move
+        self.set_cut(paths if move else [])
         md = QMimeData()
         md.setUrls([QUrl.fromLocalFile(p) for p in paths])
         md.setText("\n".join(paths))
         md.setData("x-special/gnome-copied-files",
                    (("cut" if move else "copy") + "\n" + "\n".join(QUrl.fromLocalFile(p).toString() for p in paths)).encode())
         QGuiApplication.clipboard().setMimeData(md)
-        self.toast(f"{len(paths)} item(s) {'cut' if move else 'copied'} – paste with Ctrl+V", "info", ms=2200)
+        if move:
+            self.toast(f"{len(paths)} item(s) cut – paste with Ctrl+V, Esc cancels", "info", ms=2600)
+        else:
+            self.toast(f"{len(paths)} item(s) copied – paste with Ctrl+V", "info", ms=2200)
+
+    def set_cut(self, paths):
+        """Grey out cut items in every list until they're pasted somewhere or the cut is cancelled."""
+        NodeTableModel.cut = set(paths)
+        for t in (self.explorer.table, self.pane.table):
+            t.viewport().update()
+
+    def cancel_cut(self) -> bool:
+        if not NodeTableModel.cut:
+            return False
+        self.set_cut([])
+        if self.clipboard_move:
+            self.clipboard_paths = []
+            self.clipboard_move = False
+            QGuiApplication.clipboard().clear()   # so no other app pastes it as a move either
+        self.toast("Cut cancelled", "info", ms=1600)
+        return True
+
+    def _clipboard_changed(self):
+        """Something else was copied (here or in another app), or another app pasted the cut files:
+        the items are no longer cut."""
+        if not NodeTableModel.cut:
+            return
+        md = QGuiApplication.clipboard().mimeData()
+        data = bytes(md.data("x-special/gnome-copied-files")) if md is not None else b""
+        urls = {u.toLocalFile() for u in md.urls()} if md is not None and md.hasUrls() else set()
+        if not data.startswith(b"cut") or urls != NodeTableModel.cut:
+            self.clipboard_paths = []
+            self.clipboard_move = False
+            self.set_cut([])
 
     def clipboard_paste(self):
         if self.current_view != 0 or self.explorer.node is None:
@@ -1690,16 +1837,24 @@ class MainWindow(QMainWindow):
         if not paths:
             self.toast("Clipboard is empty", "info", ms=1800)
             return
-        if move:
+        if self.transfer_paths(paths, self.explorer.node.path(), move) and move:
             self.clipboard_paths = []
-        self.transfer_paths(paths, self.explorer.node.path(), move)
+            self.clipboard_move = False
+            self.set_cut([])
 
     def transfer_paths(self, paths, dest, move):
         """Copy or move files into a folder in the background (paste, drag & drop)."""
         if self.archive_of(dest) is not None or (self.ws is not None and self.ws.archive and dest == self.ws.path):
             self._read_only()
-            return
+            return False
+        clash = fileops.conflicts(paths, dest)
+        policy = "keep_both"
+        if clash:
+            policy = self.ask_conflicts(clash, dest, move)
+            if policy is None:
+                return False
         self.busy_spinner.start()
+        target = os.path.basename(dest.rstrip("/")) or dest
 
         def done(created):
             self.busy_spinner.stop()
@@ -1708,14 +1863,40 @@ class MainWindow(QMainWindow):
                 dirs += [os.path.dirname(p) for p in paths]
             self.after_external_change(dirs)
             what = f"{len(created)} item(s)" if len(created) != 1 else os.path.basename(created[0])
-            self.toast(f"{what} {'moved' if move else 'copied'} to {os.path.basename(dest.rstrip('/')) or dest}", "ok")
+            self.toast(f"{what} {'moved' if move else 'copied'} to {target}", "ok")
 
         def fail(msg):
             self.busy_spinner.stop()
             self.after_external_change([dest] + ([os.path.dirname(p) for p in paths] if move else []))
-            self.toast(f"Error: {msg}", "error")
+            self.toast("Cancelled – nothing half-copied was left behind" if msg == "cancelled" else f"Error: {msg}",
+                       "info" if msg == "cancelled" else "error")
 
-        run_task(fileops.transfer, paths, dest, move, on_done=done, on_fail=fail)
+        task = run_task(fileops.transfer, paths, dest, move, policy=policy, on_done=done, on_fail=fail)
+        n = len(paths)
+        self.ops.add(f"{'Moving' if move else 'Copying'} {os.path.basename(paths[0]) if n == 1 else f'{n} items'} "
+                     f"to {target}", task, "sort" if move else "copy")
+        return True
+
+    def ask_conflicts(self, clash, dest, move):
+        """Some names already exist in the target folder: replace, keep both or skip? (None = cancel)"""
+        names = [os.path.basename(p.rstrip("/")) for p in clash]
+        box = QMessageBox(self)
+        box.setWindowTitle("Already exists")
+        box.setIcon(QMessageBox.Question)
+        what = f"“{names[0]}” already exists" if len(names) == 1 else f"{len(names)} items already exist"
+        box.setText(f"<b>{what} in {html_escape(os.path.basename(dest.rstrip('/')) or dest)}</b>")
+        listing = "\n".join(names[:8]) + (f"\n… and {len(names) - 8} more" if len(names) > 8 else "")
+        box.setInformativeText(f"{listing}\n\nReplace moves the existing ones to the trash.")
+        keep = box.addButton("&Keep Both", QMessageBox.AcceptRole)
+        repl = box.addButton("&Replace", QMessageBox.DestructiveRole)
+        skip = box.addButton("&Skip", QMessageBox.RejectRole)
+        cancel = box.addButton("Cancel", QMessageBox.RejectRole)
+        keep.setProperty("variant", "primary")
+        box.setDefaultButton(keep)
+        box.setEscapeButton(cancel)
+        box.exec()
+        b = box.clickedButton()
+        return {keep: "keep_both", repl: "replace", skip: "skip"}.get(b)
 
     # ================================================================== tabs
     def _restore_tabs(self, start_path=None):
@@ -2031,6 +2212,152 @@ class MainWindow(QMainWindow):
             m.addAction(icons.icon("left"), "Reopen Closed Tab\tCtrl+Shift+T", self.reopen_closed_tab)
         m.exec(pos)
 
+    # ================================================================== git
+    def request_git(self, node, force=False):
+        """Show Git status for the folder (in the background; cached for a few seconds)."""
+        from ..core import gitstatus
+        ex = self.explorer
+        if node is None or (self.ws is not None and self.ws.archive) or not gitstatus.available():
+            ex.set_git(None)
+            return
+        path = node.path()
+        root = gitstatus.repo_root(path) if os.path.isdir(path) else None
+        if root is None:
+            ex.set_git(None)
+            return
+        cache = self.__dict__.setdefault("git_cache", {})
+        st = cache.get(root)
+        if st is not None:
+            ex.set_git(st)
+            if not force and time.time() - st.at < 5:
+                return
+        elif ex.model.git is not None and ex.model.git.root != root:
+            ex.set_git(None)
+        if root in self.__dict__.setdefault("_git_busy", set()):
+            return
+        self._git_busy.add(root)
+
+        def done(res, root=root):
+            self._git_busy.discard(root)
+            cache[root] = res
+            cur = ex.node
+            if cur is not None and (cur.path() + "/").startswith(root.rstrip("/") + "/"):
+                ex.set_git(res)
+
+        def fail(_msg, root=root):
+            self._git_busy.discard(root)
+        run_task(gitstatus.status, root, on_done=done, on_fail=fail,
+                 untracked=self.settings.value("git/untracked", True, type=bool))
+
+    def git_root_here(self):
+        from ..core import gitstatus
+        st = self.explorer.model.git
+        if st is not None:
+            return st.root
+        n = self.explorer.node
+        if n is None or (self.ws is not None and self.ws.archive) or not gitstatus.available():
+            return None
+        return gitstatus.repo_root(n.path()) if os.path.isdir(n.path()) else None
+
+    def open_git(self, tab=None):
+        """The Git panel for the repository of the folder shown (Ctrl+G or a click on the branch chip)."""
+        root = self.git_root_here()
+        if root is None:
+            self.toast("This folder is not inside a Git repository", "info")
+            return
+        folder = self.explorer.node.path() if self.explorer.node is not None else root
+        self.git_panel.open(root, folder, tab)
+
+    def git_net(self, what):
+        from ..core import gitrepo
+        root = self.git_root_here()
+        if root is None:
+            return
+        self.git_panel.root = root
+        try:
+            self.git_panel.remote_map = gitrepo.remotes(root)
+        except gitrepo.GitError:
+            self.git_panel.remote_map = {}
+        if not self.git_panel.remote_map:
+            self.toast("This repository has no remote", "info")
+            return
+        self.git_panel.net(what)
+
+    def _git_changed(self):
+        self.__dict__.setdefault("git_cache", {}).clear()
+        if self.explorer.node is not None:
+            self.request_git(self.explorer.node, force=True)
+
+    # ================================================================== dual pane (F3)
+    def _setup_pane(self):
+        from . import dnd
+        pn = self.pane
+        self.explorer.table.installEventFilter(pn._focus)
+        self._dnd.append(dnd.for_item_view(pn.table, lambda: [n.path() for n in pn.selected_nodes()]))
+
+        def dest(pos):
+            ix = pn.table.indexAt(pos)
+            n = ix.data(Qt.UserRole + 1) if ix.isValid() else None
+            return n.path() if n is not None and n.is_dir else pn.path
+        self._dnd.append(dnd.FileDropTarget(pn.table.viewport(), dest, self.transfer_paths))
+        if self.settings.value("dual", False, type=bool):
+            QTimer.singleShot(0, lambda: self.toggle_dual(True))
+
+    def dual_on(self) -> bool:
+        return self.pane.isVisible()
+
+    def set_active_side(self, side: str):
+        self.active_side = side
+        self.pane.set_active(side == "right" and self.dual_on())
+
+    def toggle_dual(self, on: bool | None = None):
+        """F3: a second folder next to the current one (F5 copy / F6 move to the other side, Tab switches)."""
+        on = (not self.dual_on()) if on is None else on
+        if on and self.current_view != 0:
+            self.switch_view(0)
+        self.pane.setVisible(on)
+        self.settings.setValue("dual", on)
+        if on:
+            start = self.settings.value("pane_path", "") or ""
+            if not os.path.isdir(start):
+                start = self.explorer.node.path() if self.explorer.node is not None else os.path.expanduser("~")
+                start = start if os.path.isdir(start) else os.path.expanduser("~")
+            self.pane.load(start, push=False)
+            w = self.center_split.width()
+            self.center_split.setSizes([w // 2, w - w // 2])
+        else:
+            self.set_active_side("left")
+            self.explorer.focus_main()
+        self._update_inspector_visibility()
+
+    def other_side_folder(self) -> str | None:
+        if self.active_side == "right":
+            n = self.explorer.node
+            return n.path() if n is not None else None
+        return self.pane.path
+
+    def copy_to_other_side(self, move=False):
+        """F5 / F6 in the dual view."""
+        if not self.dual_on():
+            return
+        paths = self.selected_paths()
+        dest = self.other_side_folder()
+        if not paths or not dest:
+            return
+        if self.is_virtual(paths):
+            if move:
+                self._read_only()
+            else:
+                self.extract_members(paths, dest)
+            return
+        self.transfer_paths(paths, dest, move)
+
+    def switch_side(self):
+        if self.active_side == "left":
+            self.pane.table.setFocus()
+        else:
+            self.explorer.focus_main()
+
     # ================================================================== drag & drop
     def _setup_dnd(self):
         from . import dnd
@@ -2284,6 +2611,23 @@ class MainWindow(QMainWindow):
             Command("Toggle Details Panel", "inspector", self.toggle_inspector, "I", "inspector"),
             Command("Toggle Sidebar", "sidebar", self.toggle_sidebar, "Ctrl B"),
             Command("Show/Hide Hidden Files", "eye", self.toggle_hidden, "."),
+            Command("Hidden Files at the Bottom" + ("  ✓" if self.hidden_last() else ""), "eye",
+                    self.toggle_hidden_last, "", "dot files last collect sort"),
+            *([Command("Cancel Cut", "x", self.cancel_cut, "Esc", "clipboard")] if NodeTableModel.cut else []),
+            Command("Dual View – two folders side by side" if not self.dual_on() else "Close Dual View", "sidebar",
+                    lambda: self.toggle_dual(), "F3", "split pane commander two panels side"),
+            *([Command("Git …  (overview, changes, graph, branches)", "git", self.open_git, "Ctrl G",
+                       "git repository commit branch history graph log status"),
+               Command("Git: Commit …", "git", lambda: self.open_git(1), "", "git commit stage diff changes"),
+               Command("Git: History & Graph", "git", lambda: self.open_git(2), "", "git log graph commits history"),
+               Command("Git: Last Change per File", "git", lambda: self.open_git(3), "", "git blame last commit files folders"),
+               Command("Git: Branches", "git", lambda: self.open_git(4), "", "git branch switch checkout merge"),
+               Command("Git: Pull", "download", lambda: self.git_net("pull"), "", "git pull remote update"),
+               Command("Git: Push", "up", lambda: self.git_net("push"), "", "git push remote upload"),
+               Command("Git: Fetch", "refresh", lambda: self.git_net("fetch"), "", "git fetch remote")]
+              if self.explorer.model.git is not None else []),
+            Command("Rename … (several items: pattern, numbering)", "file", self.rename_selected, "F2",
+                    "batch rename bulk multiple replace numbering"),
             Command("New Folder", "plus", self.new_folder, "Ctrl Shift N"),
             Command("Extract Here", "download", self.extract_here, "Ctrl E", "unzip untar archive unpack ark"),
             Command("Extract and Replace (archive to trash)", "download", self.extract_replace, "Ctrl Shift E",
@@ -2365,9 +2709,18 @@ class MainWindow(QMainWindow):
             if key == Qt.Key_Q:
                 self.close()
                 return True
+            if key == Qt.Key_G and not shift:
+                self.open_git()
+                return True
             if Qt.Key_1 <= key <= Qt.Key_8:
                 self.switch_view(key - Qt.Key_1)
                 return True
+        if key == Qt.Key_F3 and self.current_view == 0:
+            self.toggle_dual()
+            return True
+        if key in (Qt.Key_F5, Qt.Key_F6) and self.dual_on() and not typing:
+            self.copy_to_other_side(move=key == Qt.Key_F6)
+            return True
         if key == Qt.Key_F5:
             self.rescan()
             return True
@@ -2391,6 +2744,22 @@ class MainWindow(QMainWindow):
 
         if typing or editing:
             return False  # let the text field have everything else
+
+        # --- dual view: the right pane and Tab between the sides
+        if self.dual_on() and self.current_view == 0:
+            if key == Qt.Key_Tab and isinstance(fw, QAbstractItemView):
+                self.switch_side()
+                return True
+            if fw is self.pane.table and self.pane.handle_key(key, mods, text):
+                return True
+            if fw is self.pane.table and key == Qt.Key_Escape:
+                if self.pane.table.multi():
+                    self.pane.table.clear_marks()
+                else:
+                    self.cancel_cut()
+                return True
+            if fw is self.pane.table and text in ("h", "l", "c", "t", "v"):
+                return True
 
         # --- page-specific keys first
         if page.handle_key(key, mods, text):
@@ -2439,6 +2808,8 @@ class MainWindow(QMainWindow):
             if self.quicklook.isVisible():
                 self.quicklook.close()
                 return True
+            if NodeTableModel.cut and not (isinstance(fw, FileTable) and fw.multi()):
+                return self.cancel_cut()   # marks are cleared first (by the table), then the cut
             return False
 
         # --- chords (g …)
@@ -2547,6 +2918,11 @@ class MainWindow(QMainWindow):
         v.scrollTo(ix)
 
     def closeEvent(self, e):
+        if self.ops.running() and not self.confirm("Operations still running",
+                                                   f"{self.ops.running()} copy/extract operation(s) are still running. "
+                                                   "Quit and cancel them? Unfinished files are removed.", "Quit"):
+            e.ignore()
+            return
         self._save_tabs()
         for w in self.scanning_workspaces():
             w.task.cancel()

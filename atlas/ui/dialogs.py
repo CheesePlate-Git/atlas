@@ -752,13 +752,21 @@ SHORTCUTS = [
         ("x", "Add to / remove from discard pile"),
         ("Del", "Move to trash"),
         ("Shift Del", "Delete permanently"),
-        ("F2", "Rename"),
-        ("Ctrl C / X / V", "Copy / cut / paste"),
+        ("F2", "Rename · several selected: batch rename (pattern, numbering, preview)"),
+        ("F3", "Dual view: two folders side by side"),
+        ("F5 / F6  (dual view)", "Copy / move the selection to the other side"),
+        ("Tab  (dual view)", "Switch between left and right"),
+        ("Ctrl C / X / V", "Copy / cut (greyed out until pasted, Esc cancels) / paste"),
         ("Ctrl Shift N", "New folder"),
         ("Ctrl N", "New file – type name and extension, Esc cancels"),
         ("Enter on zip/tar", "Browse the archive inside Atlas (Backspace leaves)"),
         ("Ctrl E", "Extract here into “name/” · inside an archive: extract selection"),
         ("Ctrl Shift E", "Extract and replace (archive goes to the trash)"),
+        ("Shift ↑↓", "Mark – let go of Shift and the marks stay, arrows move the cursor"),
+        ("Insert  ·  Ctrl Space", "Mark row and move on · toggle the row"),
+        ("Click the ○ left of a name", "Mark / unmark without losing the others · drag there to lasso"),
+        ("Tap Shift over a row", "Mark the row under the mouse (tap again to unmark)"),
+        ("Esc", "Clear the marks (keeps the row under the cursor)"),
         ("Ctrl A", "Select all"),
         ("Ctrl Z", "Undo (trash, rename, sorting)"),
     ]),
@@ -770,6 +778,11 @@ SHORTCUTS = [
         ("u", "Downloads: undo"),
         ("Tab", "Virus scan: findings ↔ quarantine"),
         ("Esc", "Cancel running scan or search"),
+    ]),
+    ("Git", [
+        ("Ctrl G  ·  click ⎇ chip", "Git panel: overview, changes, graph, files, branches"),
+        ("1 … 6", "Git panel tabs"),
+        ("Space  ·  Ctrl Enter", "Stage / unstage · commit"),
     ]),
 ]
 
@@ -788,7 +801,7 @@ class HelpDialog(QDialog):
         grid.setVerticalSpacing(4)
         col_rows = [0, 0]
         for i, (section, items) in enumerate(SHORTCUTS):
-            col = 0 if i in (0, 1) else 1
+            col = 0 if i in (0, 1, 4) else 1
             r = col_rows[col]
             if r:
                 grid.setRowMinimumHeight(r, 14)

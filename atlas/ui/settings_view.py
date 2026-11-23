@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from PySide6.QtCore import QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QPainter
-from PySide6.QtWidgets import QAbstractButton, QFrame, QLabel, QPushButton, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QAbstractButton, QFrame, QGraphicsOpacityEffect, QLabel, QPushButton, QVBoxLayout, QWidget
 
 from ..core import integration
 from . import theme
@@ -65,6 +65,8 @@ class SettingsView(QWidget):
             ("content_preview", "Content preview", "Show a quick look at what's inside files: text snippets and image "
              "thumbnails right in the treemap tiles and in the details panel.", True),
             ("show_hidden", "Show hidden files", "Include files and folders starting with a dot.", True),
+            ("hidden_last", "Hidden files at the bottom", "Collect the dot files and folders below everything "
+             "else in the list, whatever it's sorted by.", False),
             ("treemap", "Show treemap", "The disk map above the file list in Overview.", True),
             ("inspector", "Details panel", "The panel on the right with stats, preview and actions.", True),
             ("restore_tabs", "Reopen tabs", "Start with the tabs that were open last time.", True),
@@ -77,12 +79,18 @@ class SettingsView(QWidget):
         lay.addWidget(label("↑↓ move   Space toggle   Esc close", "Faint"))
         lay.addSpacing(8)
         lay.addWidget(label("VIEW", "SectionLabel"))
+        self.defaults = {key: default for key, _t, _d, default in rows}
+        self.rows = {}
         for key, t, d, default in rows:
             sw = Switch()
             sw.setChecked(s.value(key, default, type=bool))
             sw.toggled.connect(lambda on, k=key: self.changed.emit(k, on))
             self.switches[key] = sw
-            lay.addWidget(SettingRow(t, d, sw))
+            row = SettingRow(t, d, sw)
+            if key == "hidden_last":
+                row.layout().setContentsMargins(22, 0, 0, 6)   # a sub-option of "Show hidden files"
+            self.rows[key] = row
+            lay.addWidget(row)
         lay.addSpacing(10)
         lay.addWidget(label("SYSTEM", "SectionLabel"))
         self.fm_status = label("", "Muted", wrap=True)
@@ -100,11 +108,7 @@ class SettingsView(QWidget):
     def open(self):
         from PySide6.QtWidgets import QApplication
         self._prev_focus = QApplication.focusWidget()
-        s = self.main.settings
-        for k, sw in self.switches.items():
-            sw.blockSignals(True)
-            sw.setChecked(s.value(k, True, type=bool))
-            sw.blockSignals(False)
+        self.sync()
         self._update_fm()
         self.setGeometry(self.main.rect())
         w = min(600, self.width() - 80)
@@ -113,6 +117,23 @@ class SettingsView(QWidget):
         self.show()
         self.raise_()
         self.controls[0].setFocus()
+
+    def sync(self):
+        """Show the saved values (they can also change from the keyboard or the command palette)."""
+        s = self.main.settings
+        for k, sw in self.switches.items():
+            sw.blockSignals(True)
+            sw.setChecked(s.value(k, self.defaults[k], type=bool))
+            sw.blockSignals(False)
+        sub = self.rows["hidden_last"]
+        on = self.switches["show_hidden"].isChecked()
+        sub.setEnabled(on)
+        if on:
+            sub.setGraphicsEffect(None)
+        else:
+            fade = QGraphicsOpacityEffect(sub)
+            fade.setOpacity(0.4)
+            sub.setGraphicsEffect(fade)
 
     def _update_fm(self):
         if integration.is_default():
@@ -149,6 +170,13 @@ class SettingsView(QWidget):
                 pass
         return True
 
+    def _step(self, idx, d):
+        for i in range(1, len(self.controls) + 1):
+            c = self.controls[(idx + d * i) % len(self.controls)]
+            if c.isEnabled():
+                c.setFocus()
+                return
+
     def paintEvent(self, _):
         QPainter(self).fillRect(self.rect(), QColor(0, 0, 0, 120))
 
@@ -164,9 +192,9 @@ class SettingsView(QWidget):
         if k == Qt.Key_Escape or (k == Qt.Key_Comma and e.modifiers() & Qt.ControlModifier):
             self.close()
         elif k in (Qt.Key_Down, Qt.Key_Tab) or t == "j":
-            self.controls[(idx + 1) % len(self.controls)].setFocus()
+            self._step(idx, 1)
         elif k in (Qt.Key_Up, Qt.Key_Backtab) or t == "k":
-            self.controls[(idx - 1) % len(self.controls)].setFocus()
+            self._step(idx, -1)
         elif k in (Qt.Key_Space, Qt.Key_Return, Qt.Key_Enter):
             self.controls[idx].click()
         else:

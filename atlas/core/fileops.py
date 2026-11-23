@@ -82,28 +82,144 @@ def empty_trash() -> bool:
     return ok
 
 
-def transfer(sources: list[str], dest_dir: str, move: bool, progress=None, cancel=None) -> list[str]:
-    """Copy or move sources into dest_dir. Returns list of created destination paths."""
-    created = []
-    for i, src in enumerate(sources):
-        if cancel is not None and cancel.is_set():
+def conflicts(sources: list[str], dest_dir: str) -> list[str]:
+    """Sources whose name already exists in dest_dir (and that aren't the same file)."""
+    out = []
+    for src in sources:
+        dst = os.path.join(dest_dir, os.path.basename(src.rstrip(os.sep)))
+        if os.path.lexists(dst) and os.path.abspath(dst) != os.path.abspath(src):
+            out.append(src)
+    return out
+
+
+def _tree_size(path: str) -> int:
+    if os.path.islink(path) or not os.path.isdir(path):
+        try:
+            return os.lstat(path).st_size
+        except OSError:
+            return 0
+    total = 0
+    for dp, _dns, fns in os.walk(path):
+        for f in fns:
+            try:
+                total += os.lstat(os.path.join(dp, f)).st_size
+            except OSError:
+                pass
+    return total
+
+
+class _Progress:
+    """Byte counter shared by a whole transfer; reports (done, total, current name)."""
+
+    def __init__(self, total, progress, cancel):
+        self.total = max(1, total)
+        self.done = 0
+        self.progress = progress
+        self.cancel = cancel
+        self.current = ""
+
+    def add(self, n):
+        self.done += n
+        if self.progress:
+            self.progress((self.done, self.total, self.current))
+
+    def check(self):
+        if self.cancel is not None and self.cancel.is_set():
             raise Cancelled()
-        if progress:
-            progress((i, len(sources), src))
+
+
+def _copy_file(src, dst, pr: _Progress):
+    pr.current = os.path.basename(src)
+    if os.path.islink(src):
+        os.symlink(os.readlink(src), dst)
+        return
+    try:
+        with open(src, "rb") as fi, open(dst, "wb") as fo:
+            while True:
+                pr.check()
+                buf = fi.read(4 << 20)
+                if not buf:
+                    break
+                fo.write(buf)
+                pr.add(len(buf))
+        shutil.copystat(src, dst, follow_symlinks=False)
+    except BaseException:
+        try:
+            os.remove(dst)          # never leave a half-copied file behind
+        except OSError:
+            pass
+        raise
+
+
+def _copy_tree(src, dst, pr: _Progress):
+    os.makedirs(dst, exist_ok=True)
+    for e in os.scandir(src):
+        pr.check()
+        s, d = e.path, os.path.join(dst, e.name)
+        if e.is_dir(follow_symlinks=False):
+            _copy_tree(s, d, pr)
+        else:
+            _copy_file(s, d, pr)
+    try:
+        shutil.copystat(src, dst, follow_symlinks=False)
+    except OSError:
+        pass
+
+
+def transfer(sources: list[str], dest_dir: str, move: bool, progress=None, cancel=None,
+             policy: str = "keep_both") -> list[str]:
+    """Copy or move sources into dest_dir. Returns the created destination paths.
+
+    policy for names that already exist: "keep_both" (add " (1)"), "replace" (the old one goes to the trash
+    first), "skip". progress gets (bytes done, bytes total, current file name)."""
+    created = []
+    plan = []
+    for src in sources:
         name = os.path.basename(src.rstrip(os.sep))
         dst = os.path.join(dest_dir, name)
         if os.path.abspath(src) == os.path.abspath(dst):
             if move:
                 continue
-        if os.path.isdir(src) and os.path.abspath(dest_dir).startswith(os.path.abspath(src) + os.sep):
+            dst = unique_path(dst)          # copy into the same folder: always a duplicate
+        elif os.path.isdir(src) and os.path.abspath(dest_dir).startswith(os.path.abspath(src) + os.sep):
             continue  # can't copy a folder into itself
-        dst = unique_path(dst)
+        elif os.path.lexists(dst):
+            if policy == "skip":
+                continue
+            if policy == "replace":
+                if trash(dst) is None and not delete(dst):
+                    raise OSError(f"cannot replace {name}")
+            else:
+                dst = unique_path(dst)
+        plan.append((src, dst))
+    same_fs = {}
+    total = 0
+    for src, dst in plan:
         if move:
-            shutil.move(src, dst)
+            try:
+                same_fs[src] = os.stat(src, follow_symlinks=False).st_dev == os.stat(dest_dir).st_dev
+            except OSError:
+                same_fs[src] = False
+            if same_fs[src]:
+                continue
+        total += _tree_size(src)
+    pr = _Progress(total, progress, cancel)
+    for src, dst in plan:
+        pr.check()
+        if move and same_fs.get(src):
+            os.rename(src, dst)              # instant on the same file system
         elif os.path.isdir(src) and not os.path.islink(src):
-            shutil.copytree(src, dst, symlinks=True)
+            try:
+                _copy_tree(src, dst, pr)
+            except Cancelled:
+                shutil.rmtree(dst, ignore_errors=True)
+                raise
+            if move:
+                delete(src)
         else:
-            shutil.copy2(src, dst, follow_symlinks=False)
+            _copy_file(src, dst, pr)
+            if move:
+                os.remove(src)
         created.append(dst)
     return created
 
