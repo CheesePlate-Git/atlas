@@ -893,6 +893,7 @@ class OrganizerPage(Page):
         while self.chips_lay.count():
             w = self.chips_lay.takeAt(0).widget()
             if w:
+                w.hide()
                 w.deleteLater()
         for cat, n in sorted(counts.items(), key=lambda x: -x[1]):
             chip = label(f"{cat}  {n}", "Pill")

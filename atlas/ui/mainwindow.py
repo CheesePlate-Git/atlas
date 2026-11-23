@@ -10,7 +10,7 @@ from PySide6.QtWidgets import (QSizePolicy, QAbstractItemView, QAbstractSpinBox,
                                QLabel, QLineEdit, QMainWindow, QMenu, QMessageBox, QPlainTextEdit, QPushButton,
                                QStackedWidget, QTextEdit, QVBoxLayout, QWidget)
 
-from ..core import fileops, fmt, model as M, organizer, scancache
+from ..core import archives, fileops, fmt, model as M, organizer, scancache
 from ..core.model import Node
 from . import icons, theme
 from .dialogs import Command, CommandPalette, HelpDialog, QuickLook
@@ -32,8 +32,9 @@ VIEW_NAMES = ["Overview", "Clean Up", "Duplicates", "Large & Unused", "Sort Down
 class Workspace:
     """One scanned location: its live scan job, finished result and search index."""
 
-    def __init__(self, path: str):
+    def __init__(self, path: str, archive: bool = False):
         self.path = path
+        self.archive = archive        # a zip/tar/… shown as a read-only virtual folder
         self.reset()
         self.last_used = time.time()
 
@@ -277,6 +278,7 @@ class MainWindow(QMainWindow):
 
         self.switch_view(0)
         self._restore_tabs(start_path)
+        run_task(lambda **_: archives.clear_cache())
 
     # ================================================================== scanning (one workspace per location)
     MAX_WORKSPACES = 5
@@ -313,6 +315,213 @@ class MainWindow(QMainWindow):
 
     def scanning_workspaces(self):
         return [w for w in self.workspaces.values() if w.task is not None]
+
+    # ================================================================== archives
+    def open_archive(self, path, then_select: str | None = None):
+        """Browse a zip/tar/7z/… inside Atlas, like a (read-only) folder."""
+        path = os.path.abspath(path)
+        ws = self.workspaces.get(path)
+        if ws is not None and ws.archive:
+            self.activate(ws, then_select)
+            if ws.root is None:
+                ws.then_select = then_select
+            return
+        ws = Workspace(path, archive=True)
+        ws.loading = True
+        ws.then_select = then_select
+        self.workspaces[path] = ws
+        self._evict_workspaces()
+        task = run_task(archives.list_tree, path)
+        ws.load_task = task
+        task.done.connect(lambda res, w=ws: self._archive_loaded(w, res))
+        task.failed.connect(lambda msg, w=ws: self._archive_failed(w, msg))
+        self.activate(ws, then_select)
+
+    def _archive_loaded(self, ws, res):
+        ws.loading = False
+        ws.load_task = None
+        if self.workspaces.get(ws.path) is not ws:
+            return
+        ws.info = res
+        ws.job.root = res.root
+        ws.complete = True
+        self._finish_ws(ws)
+
+    def _archive_failed(self, ws, msg):
+        ws.loading = False
+        ws.load_task = None
+        self.workspaces.pop(ws.path, None)
+        self.toast(f"Cannot open {os.path.basename(ws.path)}: {msg}", "error", "Open in Ark",
+                   lambda: archives.open_in_ark(ws.path), ms=7000)
+        if ws is self.ws:
+            self.ws = None
+            self.goto_path(ws.path)
+
+    def archive_of(self, path: str):
+        """(archive workspace, member) when `path` is inside an archive being browsed, else None."""
+        for w in self.workspaces.values():
+            if w.archive and path != w.path and path.startswith(w.path.rstrip("/") + "/"):
+                return w, path[len(w.path):].strip("/")
+        return None
+
+    def is_virtual(self, paths) -> bool:
+        return any(self.archive_of(p) is not None for p in paths)
+
+    def _read_only(self) -> bool:
+        self.toast("Archives are read-only here – extract first (Ctrl+E)", "info", ms=3000)
+        return True
+
+    def real_path(self, path: str, max_size: int | None = None) -> str | None:
+        """A real file for a path – archive members are extracted once into the cache."""
+        a = self.archive_of(path)
+        if a is None:
+            return path
+        ws, member = a
+        if max_size is not None:
+            n = ws.root.find(path) if ws.root is not None else None
+            if n is not None and n.size > max_size:
+                return None
+        try:
+            return archives.materialize(ws.path, member)
+        except (OSError, archives.Cancelled) as e:
+            self.toast(f"Could not extract {os.path.basename(path)}: {e}", "error")
+            return None
+
+    def real_paths(self, paths):
+        out = []
+        for p in paths:
+            r = self.real_path(p)
+            if r:
+                out.append(r)
+        return out
+
+    def leave_archive(self):
+        """Up from the top of an archive: back to its folder, with the archive selected."""
+        if self.ws is not None and self.ws.archive:
+            self._show_file_in_folder(self.ws.path)
+
+    def _show_file_in_folder(self, path):
+        """Select a real file in its folder – using a (non-archive) scan that contains it, or opening the folder."""
+        folder = os.path.dirname(path)
+        for w in sorted(self.workspaces.values(), key=lambda w: -len(w.path)):
+            if w.archive or w.root is None or not (path + "/").startswith(w.path.rstrip("/") + "/"):
+                continue
+            n = w.root.find(path)
+            if n is not None:
+                if w is not self.ws:
+                    self.activate(w)
+                self.goto_node(n.parent, select=n)
+                return
+        self.open_location(folder, then_select=path)
+
+    def extract_replace(self, paths=None):
+        """Ctrl+Shift+E – extract into a folder named after the archive, then move the archive to the trash."""
+        self.extract_here(paths, replace=True)
+
+    def extract_here(self, paths=None, replace=False):
+        """Ctrl+E – archives go into a new folder named exactly like the archive (name.zip → name/).
+        replace: afterwards the archive goes to the trash (Undo with Ctrl+Z).
+        Inside an archive: the selected items go next to the archive."""
+        paths = paths or self.selected_paths()
+        if not paths:
+            return
+        inside = [p for p in paths if self.archive_of(p) is not None]
+        if inside:
+            ws, _ = self.archive_of(inside[0])
+            self.extract_members(inside, os.path.dirname(ws.path))
+            return
+        arcs = [p for p in paths if os.path.isfile(p) and archives.is_archive(os.path.basename(p))]
+        if not arcs:
+            self.toast("Select an archive (zip, tar.gz, 7z …) to extract", "info", ms=2200)
+            return
+        self.busy_spinner.start()
+
+        def work(progress=None, cancel=None):
+            return [archives.extract_to_folder(a, cancel=cancel) for a in arcs]
+
+        def done(made):
+            self.busy_spinner.stop()
+            if replace:
+                # the archive is gone after this: leave it if we are browsing it
+                for a in arcs:
+                    w = self.workspaces.get(a)
+                    if w is not None and w.archive:
+                        if w is self.ws:
+                            self._show_file_in_folder(a)
+                        self.workspaces.pop(a, None)
+                self.trash_paths(arcs)
+            self.after_external_change([os.path.dirname(a) for a in arcs])
+            what = os.path.basename(made[0]) if len(made) == 1 else f"{len(made)} archives"
+            self.toast(f"Extracted to {what}" + (" – archive moved to the trash" if replace else ""), "ok",
+                       "Undo  Ctrl+Z" if replace else "Show",
+                       self.undo if replace else (lambda: self.goto_path(made[0])), ms=5000)
+
+        def fail(msg):
+            self.busy_spinner.stop()
+            self.after_external_change([os.path.dirname(a) for a in arcs])
+            if msg != "cancelled":
+                self.toast(f"Extraction failed: {msg}", "error", "Open in Ark", lambda: archives.open_in_ark(arcs[0]),
+                           ms=7000)
+        run_task(work, on_done=done, on_fail=fail)
+
+    def extract_members(self, paths, dest):
+        """Copy items out of an archive into a real folder (paste, drop, "Extract Selected")."""
+        groups: dict[str, list[str]] = {}
+        for p in paths:
+            a = self.archive_of(p)
+            if a is not None:
+                groups.setdefault(a[0].path, []).append(a[1])
+        if not groups:
+            return
+        self.busy_spinner.start()
+
+        def work(progress=None, cancel=None):
+            out = []
+            for arc, members in groups.items():
+                out += archives.extract_members(arc, members, dest, cancel=cancel)
+            return out
+
+        def done(made):
+            self.busy_spinner.stop()
+            self.after_external_change([dest])
+            self.toast(f"Extracted {len(made)} item(s) to {os.path.basename(dest.rstrip('/')) or dest}", "ok",
+                       "Show", lambda: self.goto_path(made[0]) if made else None, ms=4000)
+
+        def fail(msg):
+            self.busy_spinner.stop()
+            if msg != "cancelled":
+                self.toast(f"Extraction failed: {msg}", "error")
+        run_task(work, on_done=done, on_fail=fail)
+
+    def compress_with_ark(self, paths=None):
+        paths = paths or self.selected_paths()
+        if not paths or self.is_virtual(paths):
+            return
+        archives.ark_compress_dialog(paths)
+        if not archives.has_7z():
+            self.toast("Split (multi-volume) archives and .7z need 7-Zip:  sudo pacman -S 7zip", "info",
+                       "Copy command", lambda: QGuiApplication.clipboard().setText("sudo pacman -S 7zip"), ms=7000)
+
+    def compress(self, ext: str, paths=None):
+        """Pack the selection into name.zip / name.tar.gz next to it."""
+        paths = paths or self.selected_paths()
+        if not paths or self.is_virtual(paths):
+            return
+        out = archives.default_name(paths, ext)
+        self.busy_spinner.start()
+        self.toast(f"Compressing into {os.path.basename(out)} …", "info", ms=2000)
+
+        def done(res):
+            self.busy_spinner.stop()
+            self.after_external_change([os.path.dirname(out)])
+            self.toast(f"Created {os.path.basename(res)} ({fmt.size(os.path.getsize(res))})", "ok", "Show",
+                       lambda: self.goto_path(res), ms=4000)
+
+        def fail(msg):
+            self.busy_spinner.stop()
+            if msg != "cancelled":
+                self.toast(f"Compressing failed: {msg}", "error")
+        run_task(archives.compress, paths, out, on_done=done, on_fail=fail)
 
     def open_location(self, path, then_select: str | None = None):
         """Show a location: from memory, else instantly from its saved scan (then refreshed in the
@@ -488,7 +697,8 @@ class MainWindow(QMainWindow):
         switching = ws is not self.ws
         self.ws = ws
         ws.last_used = time.time()
-        self.settings.setValue("last_root", ws.path)
+        if not ws.archive:
+            self.settings.setValue("last_root", ws.path)
         self.sidebar.set_active_place(ws.path)
         if self.current_view != 0:
             self.switch_view(0)
@@ -501,7 +711,8 @@ class MainWindow(QMainWindow):
                 p.on_tree_changed()
         self.explorer.treemap.live = ws.task is not None
         if ws.root is None and ws.loading:
-            self.explorer.treemap.set_message(f"Opening {self.place_label_path(ws.path)} …", "Loading the saved scan")
+            self.explorer.treemap.set_message(f"Opening {self.place_label_path(ws.path)} …",
+                                              "Reading the archive" if ws.archive else "Loading the saved scan")
         elif ws.root is None:
             self.explorer.treemap.set_message(f"Scanning {self.place_label_path(ws.path)} …", fmt.home_short(ws.path))
         else:
@@ -645,6 +856,12 @@ class MainWindow(QMainWindow):
 
     def rescan(self):
         ws = self.ws
+        if ws is not None and ws.archive:
+            here = self.explorer.node.path() if self.explorer.node is not None else None
+            self.workspaces.pop(ws.path, None)
+            self.ws = None
+            self.open_archive(ws.path, then_select=here if here != ws.path else None)
+            return
         if ws is not None and ws.root is not None and ws.task is None and ws.complete:
             self.refresh_ws(ws, loud=True)
             self.toast(f"Updating {self.place_label_path(ws.path)} in the background …", "info", ms=1800)
@@ -678,6 +895,24 @@ class MainWindow(QMainWindow):
     def goto_path(self, path: str, prefer_root: bool = False):
         """Show a path: in the current scan, in another (finished or running) scan, or by scanning it."""
         path = os.path.abspath(os.path.expanduser(path))
+        aw = self.workspaces.get(path)
+        if aw is not None and aw.archive and os.path.isfile(path):
+            self._show_file_in_folder(path)     # the archive file itself: show it in its folder
+            return
+        if not os.path.exists(path):
+            inside = self.archive_of(path)
+            sp = (inside[0].path, inside[1]) if inside else archives.split(path)
+            if sp and sp[1]:
+                ws = self.workspaces.get(sp[0])
+                if ws is not None and ws.root is not None:
+                    n = ws.root.find(path)
+                    if ws is not self.ws:
+                        self.activate(ws)
+                    if n is not None:
+                        self.goto_node(n if n.is_dir else n.parent, select=None if n.is_dir else n)
+                    return
+                self.open_archive(sp[0], then_select=path)
+                return
         ws = self.workspaces.get(path)
         if ws is not None and ws.root is not None:
             if ws is not self.ws:
@@ -875,8 +1110,33 @@ class MainWindow(QMainWindow):
         self.quicklook.activateWindow()
 
     def open_paths(self, paths):
-        for p in paths[:10]:
+        virtual = [p for p in paths if self.archive_of(p) is not None]
+        for p in [p for p in paths if p not in virtual][:10]:
             fileops.open_default(p)
+        if virtual:
+            self.busy_spinner.start()
+
+            def work(progress=None, cancel=None):
+                return [archives.materialize(self.archive_of(p)[0].path, self.archive_of(p)[1]) for p in virtual[:10]]
+
+            def done(real):
+                self.busy_spinner.stop()
+                for r in real:
+                    fileops.open_default(r)
+
+            def fail(msg):
+                self.busy_spinner.stop()
+                self.toast(f"Could not open from the archive: {msg}", "error")
+            run_task(work, on_done=done, on_fail=fail)
+
+    def activate_file(self, path: str):
+        """Enter on a file: archives open inside Atlas, everything else with its default app."""
+        if archives.is_archive(os.path.basename(path)):
+            real = self.real_path(path, max_size=4_000_000_000)
+            if real and os.path.isfile(real):
+                self.open_archive(real)
+                return
+        self.open_paths([path])
 
     def open_selected(self):
         nodes = self.selected()
@@ -898,6 +1158,8 @@ class MainWindow(QMainWindow):
 
     def open_with_selected(self):
         paths = self.selected_paths()
+        if paths and self.is_virtual(paths):
+            paths = self.real_paths(paths)
         if paths:
             self.open_with.open_for(paths)
 
@@ -1041,6 +1303,9 @@ class MainWindow(QMainWindow):
         nodes = self.selected()
         if not nodes:
             return
+        if self.is_virtual([n.path() for n in nodes]):
+            self._read_only()
+            return
         added = self.pile.toggle([(n.path(), n.size) for n in nodes])
         if self.current_view == 0:
             self.explorer.model.refresh()
@@ -1057,6 +1322,9 @@ class MainWindow(QMainWindow):
 
     def trash_selected(self):
         paths = self.selected_paths()
+        if paths and self.is_virtual(paths):
+            self._read_only()
+            return
         if paths:
             self.trash_paths(paths)
 
@@ -1079,6 +1347,9 @@ class MainWindow(QMainWindow):
             self.toast(f"{failed} item(s) could not be moved to the trash", "error")
 
     def delete_paths(self, paths, confirm=True):
+        if self.is_virtual(paths):
+            self._read_only()
+            return
         if confirm:
             total = 0
             for p in paths:
@@ -1179,6 +1450,9 @@ class MainWindow(QMainWindow):
 
     def rename_node(self, node: Node, new_name: str):
         old = node.path()
+        if self.archive_of(old) is not None:
+            self._read_only()
+            return
         new = os.path.join(os.path.dirname(old), new_name)
         creating = self._pending_new is not None and self._pending_new[0] is node
         if os.path.lexists(new):
@@ -1220,6 +1494,9 @@ class MainWindow(QMainWindow):
     def new_folder(self):
         if self.current_view != 0 or self.explorer.node is None:
             return
+        if self.ws is not None and self.ws.archive:
+            self._read_only()
+            return
         parent = self.explorer.node
         path = organizer.unique_path(os.path.join(parent.path(), "New Folder"))
         try:
@@ -1236,6 +1513,9 @@ class MainWindow(QMainWindow):
         creates it, Esc cancels. From a starter/template only the part before the extension is selected."""
         from ..core import newfile
         if self.explorer.node is None:
+            return
+        if self.ws is not None and self.ws.archive:
+            self._read_only()
             return
         if self.current_view != 0:
             self.switch_view(0)
@@ -1369,6 +1649,16 @@ class MainWindow(QMainWindow):
         paths = self.selected_paths()
         if not paths:
             return
+        if self.is_virtual(paths):
+            if move:
+                self._read_only()
+                return
+            # copying out of an archive: Ctrl+V in a folder extracts these items there
+            self.clipboard_paths = paths
+            self.clipboard_move = False
+            QGuiApplication.clipboard().setText("\n".join(paths))
+            self.toast(f"{len(paths)} item(s) copied from the archive – paste with Ctrl+V to extract", "info", ms=2600)
+            return
         self.clipboard_paths = paths
         self.clipboard_move = move
         md = QMimeData()
@@ -1389,6 +1679,13 @@ class MainWindow(QMainWindow):
             if md is not None and md.hasUrls():
                 paths = [u.toLocalFile() for u in md.urls() if u.isLocalFile()]
                 move = False
+        if self.ws is not None and self.ws.archive:
+            self._read_only()
+            return
+        inside = [p for p in paths if self.archive_of(p) is not None]
+        if inside:
+            self.extract_members(inside, self.explorer.node.path())
+            return
         paths = [p for p in paths if os.path.exists(p)]
         if not paths:
             self.toast("Clipboard is empty", "info", ms=1800)
@@ -1399,6 +1696,9 @@ class MainWindow(QMainWindow):
 
     def transfer_paths(self, paths, dest, move):
         """Copy or move files into a folder in the background (paste, drag & drop)."""
+        if self.archive_of(dest) is not None or (self.ws is not None and self.ws.archive and dest == self.ws.path):
+            self._read_only()
+            return
         self.busy_spinner.start()
 
         def done(created):
@@ -1481,6 +1781,24 @@ class MainWindow(QMainWindow):
 
     def _load_tab(self, t: Tab):
         """Show a tab: reuse its scan if it is still in memory, otherwise scan its location."""
+        sp = archives.split(t.path or "") if t.path and not os.path.exists(t.path) else None
+        if sp is None and t.path and os.path.isfile(t.path) and archives.is_archive(os.path.basename(t.path)):
+            sp = (t.path, "")
+        if sp is not None:
+            t.ws_path = sp[0]
+            if sp[0] not in self.workspaces:
+                if self.current_view != 0:
+                    self.switch_view(0)
+                self.open_archive(sp[0], then_select=t.path if sp[1] else None)
+                self.update_nav_buttons()
+                return
+            self._tab_loading = True
+            try:
+                self._load_tab_inner(t, t.path, t.select, list(t.back), list(t.fwd))
+            finally:
+                self._tab_loading = False
+            self.update_nav_buttons()
+            return
         path = os.path.expanduser(t.path or "~")
         while path and path != "/" and not os.path.exists(path):
             path = os.path.dirname(path)
@@ -1721,8 +2039,8 @@ class MainWindow(QMainWindow):
         for p in self.pages:
             v = p.main_view()
             if isinstance(v, QAbstractItemView):
-                self._dnd.append(dnd.for_item_view(v, lambda p=p: [n.path() for n in p.selected_nodes()
-                                                                   if hasattr(n, "path")]))
+                self._dnd.append(dnd.for_item_view(v, lambda p=p: self.real_paths(
+                    [n.path() for n in p.selected_nodes() if hasattr(n, "path")])))
         ex, tm = self.explorer, self.explorer.treemap
         pressed = {}
 
@@ -1730,7 +2048,8 @@ class MainWindow(QMainWindow):
             it = tm.item_at(pos)
             pressed["n"] = None if it is None or isinstance(it.node, Others) else it.node
             return pressed["n"] is not None
-        self._dnd.append(dnd.FileDragSource(tm, lambda: [pressed["n"].path()] if pressed.get("n") else [], tm_can_start))
+        self._dnd.append(dnd.FileDragSource(tm, lambda: self.real_paths([pressed["n"].path()]) if pressed.get("n") else [],
+                                            tm_can_start))
 
         def table_dest(pos):
             ix = ex.table.indexAt(pos)
@@ -1795,8 +2114,28 @@ class MainWindow(QMainWindow):
             hdr.setEnabled(False)
             m.addSeparator()
 
+        if self.is_virtual(paths):
+            # inside an archive: read-only – open, look, copy out
+            if n.is_dir and not many:
+                m.addAction(icons.icon("zoom"), "Open Folder\tEnter", lambda: self.goto_node(n))
+            else:
+                m.addAction(icons.icon("open"), "Open\tEnter", lambda: self.open_paths(paths))
+                m.addAction(icons.icon("app"), "Open With …\tCtrl+Enter", self.open_with_selected)
+            m.addAction(icons.icon("eye"), "Quick Look\tSpace", self.quick_look)
+            m.addSeparator()
+            arc = self.archive_of(paths[0])[0].path
+            m.addAction(icons.icon("download"), f"Extract to “{os.path.basename(os.path.dirname(arc))}”\tCtrl+E",
+                        lambda: self.extract_members(paths, os.path.dirname(arc)))
+            m.addAction(icons.icon("copy"), "Copy (paste extracts)\tCtrl+C", lambda: self.clipboard_set(False))
+            m.addAction(icons.icon("link"), "Copy Path\tY", self.copy_path)
+            m.exec(pos)
+            return
+
         # --- open
         default = None if n.is_dir else fileops.default_app_for(paths[0])
+        is_arc = not many and not n.is_dir and archives.is_archive(n.name)
+        if is_arc:
+            m.addAction(icons.icon("archive"), "Browse Archive\tEnter", lambda: self.activate_file(paths[0]))
         if n.is_dir and explorer and not many:
             m.addAction(icons.icon("zoom"), "Open Folder\tEnter", lambda: self.goto_node(n))
             m.addAction(icons.icon("plus"), "Open in New Tab\tMiddle-click", lambda: self.new_tab(paths[0]))
@@ -1805,7 +2144,8 @@ class MainWindow(QMainWindow):
             m.addAction(icons.icon("plus"), "Open in New Tab", lambda: self.new_tab(paths[0]))
         else:
             ic = (openwith.app_icon(default.icon) if default else None) or icons.icon("open")
-            m.addAction(ic, f"Open with {default.name}\tEnter" if default else "Open\tEnter",
+            key = "O" if is_arc else "Enter"
+            m.addAction(ic, f"Open with {default.name}\t{key}" if default else f"Open\t{key}",
                         lambda: self.open_paths(paths))
         sub = m.addMenu(icons.icon("app"), "Open With")
         chain = fileops.mime_chain(paths[0])
@@ -1828,6 +2168,25 @@ class MainWindow(QMainWindow):
                                                                                      select=paths[0]))
         if n.is_dir and not many:
             m.addAction(icons.icon("code"), "Open Terminal Here", lambda: self.open_terminal(paths[0]))
+        m.addSeparator()
+
+        # --- archives (Ark-style)
+        arcs = [p for p, x in zip(paths, nodes) if not x.is_dir and archives.is_archive(x.name)]
+        if arcs:
+            name = archives.stem(os.path.basename(arcs[0])) if len(arcs) == 1 else None
+            m.addAction(icons.icon("download"), (f"Extract Here  → “{name}/”" if name else "Extract Here") + "\tCtrl+E",
+                        lambda: self.extract_here(arcs))
+            m.addAction(icons.icon("trash", theme.DANGER), "Extract and Replace  (archive → trash)\tCtrl+Shift+E",
+                        lambda: self.extract_replace(arcs))
+        comp = m.addMenu(icons.icon("archive"), "Compress")
+        zname = os.path.basename(archives.default_name(paths, ".zip"))
+        tname = os.path.basename(archives.default_name(paths, ".tar.gz"))
+        comp.addAction(icons.icon("archive"), f"to “{zname}”", lambda: self.compress(".zip", paths))
+        comp.addAction(icons.icon("archive"), f"to “{tname}”", lambda: self.compress(".tar.gz", paths))
+        if archives.has_ark():
+            comp.addSeparator()
+            comp.addAction(icons.icon("app"), "With Ark … (method, password, split)",
+                           lambda: self.compress_with_ark(paths))
         m.addSeparator()
 
         # --- edit
@@ -1926,6 +2285,13 @@ class MainWindow(QMainWindow):
             Command("Toggle Sidebar", "sidebar", self.toggle_sidebar, "Ctrl B"),
             Command("Show/Hide Hidden Files", "eye", self.toggle_hidden, "."),
             Command("New Folder", "plus", self.new_folder, "Ctrl Shift N"),
+            Command("Extract Here", "download", self.extract_here, "Ctrl E", "unzip untar archive unpack ark"),
+            Command("Extract and Replace (archive to trash)", "download", self.extract_replace, "Ctrl Shift E",
+                    "unzip untar archive unpack remove"),
+            Command("Compress to ZIP", "archive", lambda: self.compress(".zip"), "", "zip archive pack"),
+            Command("Compress to tar.gz", "archive", lambda: self.compress(".tar.gz"), "", "tar gzip archive pack"),
+            *([Command("Compress with Ark …", "app", self.compress_with_ark, "", "archive 7z password split volume")]
+              if archives.has_ark() else []),
             Command("New File", "plus", lambda: self.new_file(blank=True), "Ctrl N", "create file touch"),
             Command("New File from Template …", "doc", self.create_menu, "", "create text markdown script template"),
             Command("Undo", "undo", self.undo, "Ctrl Z"),
@@ -2040,6 +2406,9 @@ class MainWindow(QMainWindow):
                 return True
             if key == Qt.Key_N and shift:
                 self.new_folder()
+                return True
+            if key == Qt.Key_E:
+                self.extract_replace() if shift else self.extract_here()
                 return True
             if key == Qt.Key_N:
                 self.new_file(blank=True)

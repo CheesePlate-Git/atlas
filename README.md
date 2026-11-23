@@ -42,6 +42,14 @@ after a reboot. Each one is rescanned once per start in the background (the spin
 the header); the fresh result replaces the old one without moving your folder, selection, scroll position or filter.
 `Ctrl+R` updates the current location the same way.
 
+**Archives** (zip, tar.gz/xz/bz2/zst, 7z, rar, iso …): `Enter` opens an archive inside Atlas like a read-only
+folder – list, map, Quick Look, `Enter` opens a file from a temporary copy, drag items out or `Ctrl+C` and
+`Ctrl+V` them into a folder to extract them; `Backspace` at the top leaves. `Ctrl+E` *Extract Here* unpacks into
+a new folder named exactly like the archive (`name.zip` → `name/`); `Ctrl+Shift+E` *Extract and Replace* does
+the same and moves the archive to the trash (`Ctrl+Z` undoes). Right-click → *Compress* packs the selection into
+`.zip` or `.tar.gz`, or *With Ark …* (opens with ZIP preselected: compression method, password; split archives
+and `.7z` need 7-Zip: `sudo pacman -S 7zip`). Space on an archive lists what's inside.
+
 Tabs work like in Dolphin: `Ctrl+T` new tab, `Ctrl+W` close, `Ctrl+Tab` / `Ctrl+PgUp/PgDn` switch,
 `Alt+1…9` jump, `Ctrl+Shift+T` reopen; middle-click a folder (list, treemap, sidebar) to open it in a background
 tab, drop files on a tab to copy/move them there. Each tab keeps its own scan, folder and history, and the tabs

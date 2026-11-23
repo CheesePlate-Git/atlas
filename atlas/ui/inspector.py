@@ -220,6 +220,12 @@ class Inspector(QFrame):
         in_pile = self.main.pile.contains(path)
         self.b_pile.text_label.setText("Remove from Discard Pile" if in_pile else "Add to Discard Pile")
         self.b_zoom.setVisible(is_dir)
+        inside = self.main.archive_of(path) is not None if hasattr(self.main, "archive_of") else False
+        if inside:
+            mv("Access", "Read-only · inside archive")
+            mv("Owner", "—")
+        self.b_pile.setVisible(not inside)
+        self.b_trash.setVisible(not inside)
 
         # content previews (can be switched off in Settings)
         self.preview.hide()
@@ -256,6 +262,7 @@ class Inspector(QFrame):
         while self.children_box.count():
             it = self.children_box.takeAt(0)
             if it.widget():
+                it.widget().hide()
                 it.widget().deleteLater()
         kids = [c for c in (node.children or []) if c.size > 0][:6]
         self.children_lbl.setVisible(bool(kids))

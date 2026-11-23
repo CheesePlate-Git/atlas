@@ -1,13 +1,14 @@
 """The main explorer page: header, treemap and the file table."""
 from __future__ import annotations
 
+import html
 import os
 
 from PySide6.QtCore import QItemSelectionModel, QSize, Qt
 from PySide6.QtWidgets import (QBoxLayout, QSizePolicy, QHBoxLayout, QLabel, QMessageBox, QPushButton, QSplitter, QVBoxLayout, QWidget,
                                QFrame)
 
-from ..core import fmt
+from ..core import archives, fmt
 from ..core.model import Node
 from . import icons, theme
 from .models import NODE_ROLE, NodeProxy, NodeTableModel, make_table, remember_sort, selected_nodes
@@ -171,10 +172,37 @@ class ExplorerPage(QWidget):
         self.scan_bar.setLayout(bar)
         self.scan_bar.hide()
 
+        # archive bar: shown while browsing inside a zip/tar/…
+        self.arc_bar = QFrame()
+        self.arc_bar.setObjectName("ArcBar")
+        self.arc_bar.setStyleSheet("QFrame#ArcBar { background: rgba(191,90,242,0.08); "
+                                   "border-top: 1px solid rgba(191,90,242,0.28); "
+                                   "border-bottom: 1px solid rgba(191,90,242,0.28); }")
+        self.arc_icon = QLabel()
+        self.arc_icon.setPixmap(icons.pixmap("archive", "#d39cf7", 16, 1.8))
+        self.arc_text = label("", None)
+        self.arc_text.setTextFormat(Qt.RichText)
+        self.arc_text.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.arc_extract = button("Extract Here", "download", "primary", "Ctrl E",
+                                  on_click=lambda: self.main.extract_here([self.main.ws.path]))
+        self.arc_replace = button("Extract & Replace", "trash", tip="Extract into a folder named like the archive, "
+                                  "then move the archive to the trash (Ctrl+Shift+E)",
+                                  on_click=lambda: self.main.extract_replace([self.main.ws.path]))
+        self.arc_sel = button("Extract Selected", "download",
+                              on_click=lambda: self.main.extract_here(
+                                  [self.model.path_of(n) for n in self.selected_nodes()]))
+        self.arc_close = button("Close", "x", tip="Back to the folder (Backspace at the top)",
+                                on_click=lambda: self.main.leave_archive())
+        self.arc_bar.setLayout(hbox(self.arc_icon, self.arc_text, 1, self.arc_sel, self.arc_extract, self.arc_replace,
+                                    self.arc_close, spacing=8, margins=(22, 6, 18, 6)))
+        self.arc_bar.layout().setStretchFactor(self.arc_text, 1)
+        self.arc_bar.hide()
+
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(0)
         lay.addWidget(header)
+        lay.addWidget(self.arc_bar)
         lay.addWidget(self.scan_bar)
         lay.addWidget(self.split, 1)
         lay.addWidget(self.warn_bar)
@@ -328,6 +356,29 @@ class ExplorerPage(QWidget):
         self.main.inspect(nodes[0] if nodes else self.node, max(1, len(nodes)))
         self.main.update_nav_buttons()
 
+    def update_archive_bar(self):
+        ws = self.main.ws
+        on = ws is not None and ws.archive and ws.root is not None
+        self.arc_bar.setVisible(on)
+        if not on:
+            return
+        root = ws.root
+        try:
+            packed = os.path.getsize(ws.path)
+        except OSError:
+            packed = 0
+        ratio = f" · packed {fmt.size(packed)}" if packed else ""
+        self.arc_text.setText(f"<b>{html.escape(os.path.basename(ws.path))}</b> "
+                              f"<span style='color:#a1a1aa'>· {fmt.num(root.nfiles)} files · {fmt.size(root.size)}"
+                              f"{ratio} · read-only</span>")
+        self.arc_text.setToolTip("Enter opens a file (from a temporary copy) · Ctrl+C then Ctrl+V in a folder, "
+                                 "or drag, copies items out · Ctrl+E extracts · Ctrl+Shift+E extracts and trashes "
+                                 "the archive · Backspace at the top leaves")
+        self.arc_sel.setVisible(self.width() > 980)
+        self.arc_replace.setVisible(self.width() > 760)
+        self.arc_extract.setText(f"Extract Here → {archives.stem(os.path.basename(ws.path))}/"
+                                 if self.width() > 1100 else "Extract Here")
+
     def show_scan_bar(self, text, sub=""):
         if text is None:
             self.scan_bar.hide()
@@ -388,6 +439,7 @@ class ExplorerPage(QWidget):
             self.table.scrollToTop()
         else:
             self.main.inspect(node)
+        self.update_archive_bar()
         self.main.update_nav_buttons()
 
     def reload(self):
@@ -407,6 +459,10 @@ class ExplorerPage(QWidget):
     def go_up(self):
         if self.node is not None and self.node.parent is not None:
             self.show_node(self.node.parent, select=self.node)
+            return True
+        ws = self.main.ws
+        if ws is not None and ws.archive:
+            self.main.leave_archive()
             return True
         self.main.toast("Top of the scan reached – pick another location in the sidebar.", "info")
         return False
@@ -433,6 +489,9 @@ class ExplorerPage(QWidget):
         nodes = selected_nodes(self.table)
         if nodes and nodes[0].is_dir:
             self.show_node(nodes[0])
+            return True
+        if nodes and archives.is_archive(nodes[0].name):
+            self.main.activate_file(self.model.path_of(nodes[0]))   # browse the archive inside Atlas
             return True
         return False
 
@@ -470,7 +529,7 @@ class ExplorerPage(QWidget):
         if n.is_dir:
             self.show_node(n)
         else:
-            self.main.open_paths([self.model.path_of(n)])
+            self.main.activate_file(self.model.path_of(n))
 
     def _table_menu(self, pos):
         gpos = self.table.viewport().mapToGlobal(pos)

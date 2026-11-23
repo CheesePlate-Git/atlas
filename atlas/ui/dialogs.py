@@ -574,6 +574,19 @@ class QuickLook(QDialog):
             self.info_scroll.show()
             self.hint.setText("Space/Esc close · Shift ↑↓ scroll · ↑↓ browse · Enter open")
             return
+        # inside an archive: preview a temporary extracted copy
+        if self.main.archive_of(path) is not None:
+            real = self.main.real_path(path, max_size=300_000_000)
+            if real is None:
+                self.info.setText("Too big to preview from inside the archive – press Enter to open it.")
+                self.info.setAlignment(Qt.AlignCenter)
+                self.info_scroll.show()
+                return
+            path = real
+        # archives: show what's inside
+        from ..core import archives
+        if archives.is_archive(n.name) and self._show_archive(path):
+            return
         cat = fmt.category(n.name)
         if cat in ("Videos", "Music") and self._play(path, video=(cat == "Videos")):
             return
@@ -626,6 +639,31 @@ class QuickLook(QDialog):
         super().hideEvent(e)
         self.main.activateWindow()
 
+    def _show_archive(self, path) -> bool:
+        from ..core import archives
+        try:
+            if os.path.getsize(path) > 400_000_000:
+                return False
+            root = archives.list_tree(path).root
+        except Exception:  # noqa: BLE001 - unreadable archive: fall back to the generic view
+            return False
+        lines = [f"{archives.kind(path).upper()} archive · {fmt.num(root.nfiles)} files · {fmt.num(root.ndirs)} folders"
+                 f" · {fmt.size(root.size)} unpacked · {fmt.size(os.path.getsize(path))} packed", ""]
+        shown = 0
+        stack = [(c, 0) for c in reversed(root.children or [])]
+        while stack and shown < 400:
+            c, d = stack.pop()
+            lines.append(f"{'   ' * d}{'▸ ' if c.is_dir else '   '}{c.name}  —  {fmt.size(c.size)}")
+            shown += 1
+            if c.is_dir and d < 1:
+                stack.extend((k, d + 1) for k in reversed((c.children or [])[:30]))
+        self.info.setText("\n".join(lines))
+        self.info.setAlignment(Qt.AlignLeft | Qt.AlignTop)
+        self.info_scroll.verticalScrollBar().setValue(0)
+        self.info_scroll.show()
+        self.hint.setText("Space/Esc close · Enter browse inside · ↑↓ browse")
+        return True
+
     def scroll_bar(self):
         """Vertical scroll bar of the preview that is showing (PDF pages, text, folder listing)."""
         if self.pdf.isVisible():
@@ -667,7 +705,12 @@ class QuickLook(QDialog):
         elif t == "o" or k in (Qt.Key_Return, Qt.Key_Enter):
             if self.node is not None:
                 self.stop_media()
-                self.main.open_paths([self.node.path()])
+                from ..core import archives
+                if t != "o" and not self.node.is_dir and archives.is_archive(self.node.name):
+                    self.close()
+                    self.main.activate_file(self.node.path())   # Enter: browse the archive in Atlas
+                else:
+                    self.main.open_paths([self.node.path()])
         else:
             super().keyPressEvent(e)
 
@@ -713,6 +756,9 @@ SHORTCUTS = [
         ("Ctrl C / X / V", "Copy / cut / paste"),
         ("Ctrl Shift N", "New folder"),
         ("Ctrl N", "New file – type name and extension, Esc cancels"),
+        ("Enter on zip/tar", "Browse the archive inside Atlas (Backspace leaves)"),
+        ("Ctrl E", "Extract here into “name/” · inside an archive: extract selection"),
+        ("Ctrl Shift E", "Extract and replace (archive goes to the trash)"),
         ("Ctrl A", "Select all"),
         ("Ctrl Z", "Undo (trash, rename, sorting)"),
     ]),
