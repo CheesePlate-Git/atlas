@@ -1,4 +1,4 @@
-"""Left sidebar: places, recent folders, devices, the tools popup and the discard pile."""
+"""Left sidebar: places, devices, the tools popup and the discard pile."""
 from __future__ import annotations
 
 import os
@@ -22,7 +22,6 @@ TOOLS = [
     (4, "Sort Downloads", "sort", "5"),
     (5, "Virus Scan", "shield", "6"),
 ]
-RECENT_SHOWN = 5
 
 ROLE_PATH = Qt.UserRole
 ROLE_SUB = Qt.UserRole + 1
@@ -255,7 +254,6 @@ class ToolsPopup(QFrame):
 
 class Sidebar(QFrame):
     placeActivated = Signal(str)
-    recentMenu = Signal(str, object)            # path, global position
     deviceActivated = Signal(str, str)          # device path, mount point ("" if not mounted)
     deviceAction = Signal(str, str)             # action ("unmount" | "eject"), device path
     viewActivated = Signal(int)
@@ -286,13 +284,6 @@ class Sidebar(QFrame):
             self.places.addItem(it)
         self.places.fit()
         self.places.itemClicked.connect(lambda it: self.placeActivated.emit(it.data(ROLE_PATH)))
-
-        # recent folders (the most important ones, see state.History)
-        self.recent = SideList()
-        self.recent.itemClicked.connect(lambda it: self.placeActivated.emit(it.data(ROLE_PATH)))
-        self.recent.setContextMenuPolicy(Qt.CustomContextMenu)
-        self.recent.customContextMenuRequested.connect(self._recent_menu)
-        self.recent_section = self._section("RECENT")
 
         # tools: a row that unfolds a popup upwards
         self.tools_popup: ToolsPopup | None = None
@@ -362,9 +353,6 @@ class Sidebar(QFrame):
         bl.addWidget(self._section("LOCATIONS"))
         bl.addWidget(self.places)
         bl.addSpacing(6)
-        bl.addWidget(self.recent_section)
-        bl.addWidget(self.recent)
-        bl.addSpacing(6)
         bl.addWidget(self.dev_section)
         bl.addWidget(self.devices)
         bl.addSpacing(6)
@@ -379,7 +367,6 @@ class Sidebar(QFrame):
         scroll.setWidget(body)
         lay.addWidget(scroll, 1)
         self.set_drives([])
-        self.set_recent([])
         line = QFrame()
         line.setFixedHeight(1)
         line.setStyleSheet(f"background: {theme.BORDER};")
@@ -453,31 +440,6 @@ class Sidebar(QFrame):
 
     def tools_open(self) -> bool:
         return self.tools_popup is not None and self.tools_popup.isVisible()
-
-    # ------------------------------------------------------------ recent folders
-    def set_recent(self, paths):
-        self.recent.clear()
-        for p in paths[:RECENT_SHOWN]:
-            it = QListWidgetItem(os.path.basename(p.rstrip("/")) or p)
-            it.setData(ROLE_PATH, p)
-            it.setData(ROLE_ICON, "clock")
-            it.setData(ROLE_SUB, fmt.home_short(os.path.dirname(p.rstrip("/"))))
-            it.setToolTip(p)
-            self.recent.addItem(it)
-        self.recent.fit()
-        self.recent.setVisible(bool(paths))
-        self.recent_section.setVisible(bool(paths))
-
-    def _recent_menu(self, pos):
-        it = self.recent.itemAt(pos)
-        if it is not None:
-            self.recentMenu.emit(it.data(ROLE_PATH), self.recent.viewport().mapToGlobal(pos))
-
-    def set_active_recent(self, path):
-        for i in range(self.recent.count()):
-            it = self.recent.item(i)
-            it.setData(ROLE_ACTIVE, it.data(ROLE_PATH) == path)
-        self.recent.viewport().update()
 
     def set_pile(self, count: int, total: int):
         self.pile_sub.setText("No items marked" if not count else f"{count} items · {fmt.size(total)}")

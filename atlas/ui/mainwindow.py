@@ -25,7 +25,7 @@ from .inspector import Inspector
 from .pages import CleanupPage, DuplicatesPage, LargeOldPage, NetworkPage, OrganizerPage, PilePage, VirusPage
 from .sidebar import Sidebar
 from .tabs import Tab, TabStrip
-from .state import history, hub, settings, shared_pile
+from .state import history, settings, shared_pile
 from .widgets import Toast, button, icon_button, label, run_task, Spinner
 
 VIEW_NAMES = ["Overview", "Clean Up", "Duplicates", "Large & Unused", "Sort Downloads", "Virus Scan", "Discard Pile",
@@ -163,8 +163,6 @@ class MainWindow(QMainWindow):
         self.sidebar.deviceActivated.connect(self.open_device)
         self.sidebar.deviceAction.connect(self.device_action)
         self.sidebar.devices.ejectClicked.connect(self._eject_item)
-        self.sidebar.recentMenu.connect(self._recent_menu)
-        hub().history_changed.connect(self._refresh_recent)
         self._visit_timer = QTimer(self, singleShot=True, interval=2000, timeout=self._count_visit)
         self._drive_sig = None
         self.refresh_drives()
@@ -318,7 +316,6 @@ class MainWindow(QMainWindow):
         self.set_autosort(self.settings.value("sort/auto", False, type=bool), quiet=True)
 
         self.switch_view(0)
-        self._refresh_recent()
         self._restore_tabs(start_path, restore)
         if self.primary:
             run_task(lambda **_: archives.clear_cache())
@@ -2445,8 +2442,7 @@ class MainWindow(QMainWindow):
         bg = lambda p: self.new_tab(p, switch=False)  # noqa: E731
         self._dnd += [MiddleClick(ex.table.viewport(), table_path, bg), MiddleClick(tm, tm_path, bg),
                       MiddleClick(self.sidebar.places.viewport(), side_path(self.sidebar.places), bg),
-                      MiddleClick(self.sidebar.devices.viewport(), side_path(self.sidebar.devices), bg),
-                      MiddleClick(self.sidebar.recent.viewport(), side_path(self.sidebar.recent), bg)]
+                      MiddleClick(self.sidebar.devices.viewport(), side_path(self.sidebar.devices), bg)]
         self._dnd.append(dnd.FileDropTarget(tm, tm_dest, self.transfer_paths))
 
     # ================================================================== context menu
@@ -2983,38 +2979,18 @@ class MainWindow(QMainWindow):
         w.show()
         return w
 
-    # ================================================================== recent folders
+    # ================================================================== visit history
     def note_visit(self, node):
         """A folder is shown: it counts as visited if you stay a moment (passing through doesn't count)."""
         if node is None or (self.ws is not None and self.ws.archive):
             return
         self._visit_path = node.path()
         self._visit_timer.start()
-        self.sidebar.set_active_recent(self._visit_path)
 
     def _count_visit(self):
         p = getattr(self, "_visit_path", None)
         if p and self.explorer.node is not None and self.explorer.node.path() == p and os.path.isdir(p):
             history().record(p)
-
-    def _recent_exclude(self):
-        from .sidebar import places
-        return {"/", os.path.expanduser("~")} | {pl[1] for pl in places()}
-
-    def _refresh_recent(self):
-        self.sidebar.set_recent(history().top(5, exclude=self._recent_exclude()))
-        if self.explorer.node is not None:
-            self.sidebar.set_active_recent(self.explorer.node.path())
-
-    def _recent_menu(self, path, gpos):
-        m = QMenu(self)
-        m.addAction(icons.icon("folder"), "Open", lambda: self.goto_path(path, prefer_root=True))
-        m.addAction(icons.icon("plus"), "Open in New Tab", lambda: self.new_tab(path))
-        m.addAction(icons.icon("sidebar"), "Open in New Window", lambda: self.new_window(path))
-        m.addSeparator()
-        m.addAction(icons.icon("x"), "Remove from Recent", lambda: history().remove(path))
-        m.addAction(icons.icon("trash"), "Clear Recent Folders", self.clear_recent)
-        m.exec(gpos)
 
     def clear_recent(self):
         history().clear()

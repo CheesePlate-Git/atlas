@@ -41,10 +41,8 @@ types a path, `.` shows hidden files, `Esc` cancels. It is an `xdg-desktop-porta
 | 8 | Network | Mounted network shares, file servers found on the LAN, connect via `smb://` / `sftp://` (needs `gvfs gvfs-smb` or `sshfs`) |
 
 Keys `1`–`8` switch views; in the sidebar the tools sit in the *Tools* row above the discard pile, which
-unfolds a small panel upwards. **Recent** in the sidebar shows the five folders that matter most to you right
-now: every visit counts (passing through in under two seconds doesn't), opening a file in a folder counts
-extra, and the score halves every week – so folders you use a lot stay on top and one-off visits fade out.
-`Ctrl+K` lists the latest ones in order; right-click one to remove it or clear the list.
+unfolds a small panel upwards. `Ctrl+K` also lists the folders you visited
+last (passing through in under two seconds doesn't count).
 
 The sidebar also lists drives (USB disks, extra partitions): click to mount and open, the ⏏ button (or the
 Eject button in the header, or Ctrl+K → "Eject …") unmounts them.
