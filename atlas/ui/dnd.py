@@ -30,6 +30,25 @@ def drag_pixmap(paths: list[str]) -> QPixmap:
     return icons.pixmap(name, theme.ACCENT, 32, 1.6)
 
 
+def ask_copy_move(parent, gpos, dest: str, mods) -> bool | None:
+    """Copy or move a drop into `dest`? Ctrl copies, Shift moves, otherwise a small menu asks.
+    Returns True for move, False for copy, None when cancelled."""
+    if mods & Qt.ControlModifier:
+        return False
+    if mods & Qt.ShiftModifier:
+        return True
+    m = QMenu(parent)
+    name = os.path.basename(dest.rstrip("/")) or dest
+    a_copy = m.addAction(icons.icon("copy"), f"Copy Here  ({name})\tCtrl")
+    a_move = m.addAction(icons.icon("sort"), "Move Here\tShift")
+    m.addSeparator()
+    m.addAction("Cancel\tEsc")
+    pick = m.exec(gpos)
+    if pick not in (a_copy, a_move):
+        return None
+    return pick is a_move
+
+
 class FileDragSource(QObject):
     """Turns a press + move on a view into a file drag of the current selection (like Dolphin).
 
@@ -119,23 +138,10 @@ class FileDropTarget(QObject):
             if not dest:
                 e.ignore()
                 return True
-            mods = e.modifiers()
-            if mods & Qt.ControlModifier:
-                move = False
-            elif mods & Qt.ShiftModifier:
-                move = True
-            else:
-                m = QMenu(self.w)
-                name = os.path.basename(dest.rstrip("/")) or dest
-                a_copy = m.addAction(icons.icon("copy"), f"Copy Here  ({name})\tCtrl")
-                a_move = m.addAction(icons.icon("sort"), "Move Here\tShift")
-                m.addSeparator()
-                m.addAction("Cancel\tEsc")
-                pick = m.exec(self.w.mapToGlobal(e.position().toPoint()))
-                if pick not in (a_copy, a_move):
-                    e.ignore()
-                    return True
-                move = pick is a_move
+            move = ask_copy_move(self.w, self.w.mapToGlobal(e.position().toPoint()), dest, e.modifiers())
+            if move is None:
+                e.ignore()
+                return True
             e.setDropAction(Qt.MoveAction if move else Qt.CopyAction)
             e.accept()
             self.on_drop(srcs, dest, move)

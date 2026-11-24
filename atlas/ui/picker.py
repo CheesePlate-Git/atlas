@@ -248,6 +248,8 @@ class Picker(QWidget):
         h = os.path.expanduser("~")
         shown = set()
         for title, path, ic, _hint in places():
+            if not os.path.isdir(path):
+                continue
             it = QListWidgetItem(title)
             it.setData(ROLE_PATH, path)
             it.setData(ROLE_ICON, ic)

@@ -163,6 +163,13 @@ class MainWindow(QMainWindow):
         self.sidebar.deviceActivated.connect(self.open_device)
         self.sidebar.deviceAction.connect(self.device_action)
         self.sidebar.devices.ejectClicked.connect(self._eject_item)
+        self.sidebar.placeOpen.connect(lambda p, how: self.new_tab(p) if how == "tab" else self.new_window(p))
+        self.sidebar.filesDropped.connect(self.transfer_paths)
+        self.sidebar.addCurrentRequested.connect(self.toggle_sidebar_place)
+        self.sidebar.connectRequested.connect(self.connect_to_server_prompt)
+        self.sidebar.serverConnect.connect(self.connect_server)
+        self.sidebar.networkDisconnect.connect(self.disconnect_network)
+        self._net_sig = None
         self._visit_timer = QTimer(self, singleShot=True, interval=2000, timeout=self._count_visit)
         self._drive_sig = None
         self.refresh_drives()
@@ -1249,6 +1256,89 @@ class MainWindow(QMainWindow):
             self.sidebar.set_drives(ds)
             if self.tree is not None:
                 self.sidebar.set_active_place(self.tree.name)
+        mounts = devices.network_mounts()
+        if mounts != self._net_sig:
+            self._net_sig = mounts
+            self.sidebar.set_network(mounts)
+            if getattr(self, "network_page", None) is not None and self.network_page.isVisible():
+                self.network_page._fill()
+
+    # ------------------------------------------------------------ sidebar places & network
+    def _place_target(self) -> str | None:
+        """The folder Ctrl+D is about: a single selected folder, else the folder you're in."""
+        if self.current_view == 0 and self.explorer.node is not None and not self.is_virtual([self.explorer.node.path()]):
+            sel = self.selected()
+            if len(sel) == 1 and sel[0].is_dir and not self.is_virtual([sel[0].path()]):
+                return sel[0].path()
+            return self.explorer.node.path()
+        return None
+
+    def toggle_sidebar_place(self, path: str | None = None):
+        from .state import places_store
+        path = path or self._place_target()
+        if not path or not os.path.isdir(path):
+            self.toast("Open a folder first, then add it to the sidebar", "info", ms=2200)
+            return
+        store = places_store()
+        name = os.path.basename(path.rstrip("/")) or path
+        if store.contains(path):
+            store.remove(path)
+            self.toast(f"Removed {name} from the sidebar", "info", ms=2000)
+        else:
+            store.add(path)
+            self.sidebar.places_sec.set_collapsed(False)
+            self.toast(f"Added {name} to the sidebar – drag it to reorder, right-click to rename", "ok", ms=2600)
+
+    def connect_to_server_prompt(self):
+        self.switch_view(7)
+        self.network_page.focus_filter()
+
+    def connect_server(self, url: str):
+        from ..core import devices
+        from .state import places_store
+        self.toast(f"Connecting to {url} …", "info", ms=2500)
+        self.busy_spinner.start()
+
+        def work(progress=None, cancel=None):
+            return devices.connect(url)
+
+        def done(path):
+            self.busy_spinner.stop()
+            places_store().add_server(url)
+            self.refresh_drives()
+            self.goto_path(path)
+
+        def fail(msg):
+            self.busy_spinner.stop()
+            self.toast(f"Could not connect: {msg}", "error", ms=7000)
+        run_task(work, on_done=done, on_fail=fail)
+
+    def _release_path(self, mp: str):
+        """Stop scans below a mount point and forget their results, so nothing keeps it busy."""
+        mp = mp.rstrip("/")
+        on_it = [w for w in self.workspaces.values() if (w.path + "/").startswith(mp + "/")]
+        for w in on_it:
+            if w.task is not None:
+                w.task.cancel()
+                w.task.wait(3000)
+                w.task = None
+            self.workspaces.pop(w.path, None)
+        if self.ws in on_it:
+            self.ws = None
+            self.goto_path(os.path.expanduser("~"), prefer_root=True)
+        self.update_scan_ui()
+
+    def disconnect_network(self, mp: str, fs: str):
+        from ..core import devices
+        name = devices.describe_mount(mp, fs, os.path.basename(mp))[0] if fs == "gvfs" else os.path.basename(mp)
+        self._release_path(mp)
+        self.toast(f"Disconnecting {name} …", "info", ms=2000)
+
+        def done(_):
+            self.refresh_drives()
+            self.toast(f"{name} disconnected", "ok")
+        run_task(lambda **_: devices.unmount_network(mp, fs), on_done=done,
+                 on_fail=lambda m: self.toast(f"Could not disconnect: {m}", "error", ms=7000))
 
     def _eject_item(self, item):
         from .sidebar import ROLE_DEV
@@ -1283,20 +1373,7 @@ class MainWindow(QMainWindow):
         drive = next((d for d in devices.drives() if d.path == dev), None)
         name = drive.title if drive is not None else dev
         if drive is not None and drive.mountpoint:
-            # stop scans on the drive and forget their results, so nothing keeps the drive busy
-            mp = drive.mountpoint.rstrip("/")
-            on_drive = [w for w in self.workspaces.values() if (w.path + "/").startswith(mp + "/")]
-            for w in on_drive:
-                if w.task is not None:
-                    w.task.cancel()
-                    w.task.wait(3000)
-                    w.task = None
-                self.workspaces.pop(w.path, None)
-            if self.ws in on_drive:
-                self.ws = None
-                home = os.path.expanduser("~")
-                self.goto_path(home, prefer_root=True)
-            self.update_scan_ui()
+            self._release_path(drive.mountpoint)
         self.toast(f"Unmounting {name} …", "info", ms=2000)
 
         def work(progress=None, cancel=None):
@@ -2442,7 +2519,8 @@ class MainWindow(QMainWindow):
         bg = lambda p: self.new_tab(p, switch=False)  # noqa: E731
         self._dnd += [MiddleClick(ex.table.viewport(), table_path, bg), MiddleClick(tm, tm_path, bg),
                       MiddleClick(self.sidebar.places.viewport(), side_path(self.sidebar.places), bg),
-                      MiddleClick(self.sidebar.devices.viewport(), side_path(self.sidebar.devices), bg)]
+                      MiddleClick(self.sidebar.devices.viewport(), side_path(self.sidebar.devices), bg),
+                      MiddleClick(self.sidebar.network.viewport(), side_path(self.sidebar.network), bg)]
         self._dnd.append(dnd.FileDropTarget(tm, tm_dest, self.transfer_paths))
 
     # ================================================================== context menu
@@ -2551,6 +2629,13 @@ class MainWindow(QMainWindow):
             self.fill_create_menu(sub)
         m.addSeparator()
 
+        if n.is_dir and not many:
+            from .state import places_store
+            on_side = places_store().contains(paths[0])
+            m.addAction(icons.icon("sidebar"), ("Remove from Sidebar" if on_side else "Add to Sidebar") + "\tCtrl+D",
+                        lambda: self.toggle_sidebar_place(paths[0]))
+        m.addSeparator()
+
         # --- remove
         in_pile = all(self.pile.contains(x) for x in paths)
         m.addAction(icons.icon("pile"), ("Remove from Discard Pile" if in_pile else "Add to Discard Pile") + "\tX",
@@ -2616,6 +2701,9 @@ class MainWindow(QMainWindow):
             Command("Discard Pile", "pile", lambda: self.switch_view(6), "7", "delete marked"),
             Command("Tools …", "grid", self.sidebar.toggle_tools, "", "tools menu clean duplicates virus popup"),
             Command("Network", "globe", lambda: self.switch_view(7), "8", "smb sftp server share connect"),
+            Command("Connect to Server …", "link", self.connect_to_server_prompt, "", "smb sftp ssh nas share mount"),
+            Command("Add / Remove Folder in Sidebar", "sidebar", self.toggle_sidebar_place, "Ctrl D",
+                    "favorite bookmark pin place location"),
             Command("Rescan", "refresh", self.rescan, "Ctrl R", "refresh reload"),
             Command("New Tab", "plus", lambda: self.new_tab(), "Ctrl T", "tab open duplicate"),
             Command("New Window", "sidebar", lambda: self.new_window(), "Ctrl Alt N", "window another second"),
@@ -2679,6 +2767,8 @@ class MainWindow(QMainWindow):
         for i in range(self.sidebar.places.count()):
             it = self.sidebar.places.item(i)
             path = it.data(Qt.UserRole)
+            if not isinstance(path, str) or not os.path.isdir(path):
+                continue
             c.append(Command(f"Go to {it.text()}", it.data(Qt.UserRole + 2), lambda p=path: self.goto_path(p),
                              it.data(Qt.UserRole + 3) or "", fmt.home_short(path)))
         return c
@@ -2718,6 +2808,9 @@ class MainWindow(QMainWindow):
                 return True
             if key == Qt.Key_Comma:
                 self.show_settings()
+                return True
+            if key == Qt.Key_D and not shift and not typing:
+                self.toggle_sidebar_place()
                 return True
             if key in (Qt.Key_K, Qt.Key_P) and not shift:
                 self.palette.open()

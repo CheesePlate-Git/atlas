@@ -1577,7 +1577,10 @@ class NetworkPage(Page):
             return self.devices.connect(url)
 
         def done(path):
+            from .state import places_store
             self.spinner.stop()
+            places_store().add_server(url)      # it shows up under NETWORK in the sidebar
+            self.main.refresh_drives()
             self._fill()
             self.main.goto_path(path)
 

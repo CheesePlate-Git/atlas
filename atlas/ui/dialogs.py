@@ -727,6 +727,7 @@ SHORTCUTS = [
         ("Middle-click folder", "Open in a new tab"),
         ("g g  /  G", "Top / bottom of list"),
         ("g h · g d · g o · g s", "Home · Downloads · Documents · Computer"),
+        ("Ctrl D", "Add the folder to the sidebar (again: remove it)"),
         ("Ctrl K", "Commands & search (files, folders, paths)"),
         ("Ctrl L", "Type a path"),
         ("/  ·  Ctrl F", "Filter list"),

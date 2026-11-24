@@ -180,3 +180,180 @@ def history() -> History:
     if _history is None:
         _history = History()
     return _history
+
+
+class Places(QObject):
+    """What the sidebar lists: your places (folders, in your order, renamable) and the network servers you
+    connected to. Until you change anything the places follow the XDG folders, so a new Music folder or a
+    renamed Downloads shows up by itself."""
+
+    changed = Signal()
+
+    def __init__(self):
+        super().__init__()
+        self.items: list[dict] = []      # {"path", "title", "icon"}
+        self.custom = False
+        self.servers: list[dict] = []    # {"url", "title"}
+        s = settings()
+        try:
+            raw = s.value("sidebar/places", "")
+            data = json.loads(raw) if isinstance(raw, str) and raw else None
+            if isinstance(data, list):
+                self.items = [{"path": d["path"], "title": d.get("title") or _title_for(d["path"]),
+                               "icon": d.get("icon") or icon_for(d["path"])} for d in data if d.get("path")]
+                self.custom = True
+        except (ValueError, TypeError, KeyError):
+            self.items = []
+        if not self.custom:
+            self.items = default_places()
+        try:
+            raw = s.value("sidebar/servers", "[]")
+            data = json.loads(raw) if isinstance(raw, str) else []
+            self.servers = [{"url": d["url"], "title": d.get("title") or ""} for d in data if d.get("url")]
+        except (ValueError, TypeError, KeyError):
+            self.servers = []
+
+    # ------------------------------------------------------------ places
+    def _save(self):
+        self.custom = True
+        settings().setValue("sidebar/places", json.dumps(self.items))
+        self.changed.emit()
+
+    def index(self, path: str) -> int:
+        return next((i for i, d in enumerate(self.items) if d["path"] == path), -1)
+
+    def contains(self, path: str) -> bool:
+        return self.index(path) >= 0
+
+    def add(self, path: str, at: int | None = None, title: str | None = None) -> bool:
+        path = os.path.abspath(path)
+        if self.contains(path) or not os.path.isdir(path):
+            return False
+        d = {"path": path, "title": title or _title_for(path), "icon": icon_for(path)}
+        self.items.insert(len(self.items) if at is None else max(0, min(at, len(self.items))), d)
+        self._save()
+        return True
+
+    def remove(self, path: str):
+        i = self.index(path)
+        if i >= 0:
+            self.items.pop(i)
+            self._save()
+
+    def rename(self, path: str, title: str):
+        i = self.index(path)
+        if i >= 0 and title.strip():
+            self.items[i]["title"] = title.strip()
+            self._save()
+
+    def move(self, path: str, to: int):
+        """Move a place so it ends up in front of the item now at `to` (len = at the end)."""
+        i = self.index(path)
+        if i < 0:
+            return
+        d = self.items.pop(i)
+        if to > i:
+            to -= 1
+        self.items.insert(max(0, min(to, len(self.items))), d)
+        self._save()
+
+    def reset(self):
+        self.items = default_places()
+        self.custom = False
+        settings().remove("sidebar/places")
+        self.changed.emit()
+
+    # ------------------------------------------------------------ servers
+    def _save_servers(self):
+        settings().setValue("sidebar/servers", json.dumps(self.servers))
+        self.changed.emit()
+
+    def add_server(self, url: str, title: str = ""):
+        key = server_key(url)
+        if any(server_key(s["url"]) == key for s in self.servers):
+            return
+        self.servers.append({"url": url, "title": title})
+        self._save_servers()
+
+    def remove_server(self, url: str):
+        key = server_key(url)
+        self.servers = [s for s in self.servers if server_key(s["url"]) != key]
+        self._save_servers()
+
+    def rename_server(self, url: str, title: str):
+        key = server_key(url)
+        for s in self.servers:
+            if server_key(s["url"]) == key:
+                s["title"] = title.strip()
+        self._save_servers()
+
+
+def server_key(url: str) -> str:
+    """scheme://host(/share), lower case – what decides that two server addresses are the same."""
+    import re
+    m = re.match(r"^(\w+)://(?:[^@/]+@)?([^/:]+)(?::\d+)?/*([^/]*)", url.strip())
+    if not m:
+        return url.strip().lower().rstrip("/")
+    scheme = {"ssh": "sftp", "smb3": "smb", "cifs": "smb"}.get(m.group(1).lower(), m.group(1).lower())
+    share = m.group(3).lower() if scheme in ("smb", "nfs", "afp") else ""   # a share is its own location
+    return f"{scheme}://{m.group(2).lower()}/{share}".rstrip("/")
+
+
+def _xdg():
+    from ..core.organizer import xdg_dirs
+    return xdg_dirs()
+
+
+XDG_ICONS = [("XDG_DESKTOP_DIR", "Desktop", "desktop"), ("XDG_DOCUMENTS_DIR", "Documents", "doc"),
+             ("XDG_DOWNLOAD_DIR", "Downloads", "download"), ("XDG_PICTURES_DIR", "Pictures", "image"),
+             ("XDG_MUSIC_DIR", "Music", "music"), ("XDG_VIDEOS_DIR", "Videos", "video")]
+CODE_DIRS = ("Projects", "Projekte", "code", "dev", "src")
+
+
+def icon_for(path: str) -> str:
+    h = os.path.expanduser("~")
+    if path == "/":
+        return "drive"
+    if path == h:
+        return "home"
+    x = _xdg()
+    for key, _t, ic in XDG_ICONS:
+        if x.get(key) == path:
+            return ic
+    if os.path.dirname(path) == h and os.path.basename(path) in CODE_DIRS:
+        return "code"
+    return "folder"
+
+
+def _title_for(path: str) -> str:
+    if path == "/":
+        return "Computer"
+    if path == os.path.expanduser("~"):
+        return "Home"
+    return os.path.basename(path.rstrip("/")) or path
+
+
+def default_places() -> list[dict]:
+    h = os.path.expanduser("~")
+    x = _xdg()
+    out = [{"path": "/", "title": "Computer", "icon": "drive"}, {"path": h, "title": "Home", "icon": "home"}]
+    for key, title, ic in XDG_ICONS:
+        p = x.get(key)
+        if p and os.path.isdir(p) and p != h:
+            out.append({"path": p, "title": title, "icon": ic})
+    for extra in CODE_DIRS:
+        p = os.path.join(h, extra)
+        if os.path.isdir(p):
+            out.append({"path": p, "title": extra, "icon": "code"})
+            break
+    return out
+
+
+_places: Places | None = None
+
+
+def places_store() -> Places:
+    global _places
+    if _places is None:
+        _places = Places()
+    return _places

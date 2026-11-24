@@ -44,8 +44,18 @@ Keys `1`–`8` switch views; in the sidebar the tools sit in the *Tools* row abo
 unfolds a small panel upwards. `Ctrl+K` also lists the folders you visited
 last (passing through in under two seconds doesn't count).
 
-The sidebar also lists drives (USB disks, extra partitions): click to mount and open, the ⏏ button (or the
-Eject button in the header, or Ctrl+K → "Eject …") unmounts them.
+**The sidebar** has three sections; click a heading to fold it (Atlas remembers).
+
+- **Locations** are yours to arrange. `Ctrl+D` (or right-click a folder → *Add to Sidebar*, or the `+` next to
+  the heading) adds the folder you're in; drag a folder from the list between two rows to put it exactly there.
+  Drag rows to reorder them, right-click to rename, move or remove one, or to restore the default places.
+  Dropping files *onto* a place copies or moves them into it (Ctrl copies, Shift moves, otherwise Atlas asks).
+  A place that isn't there right now (an unplugged disk, a deleted folder) stays, greyed out, until you remove it.
+- **Devices** lists drives (USB disks, extra partitions): click to mount and open, the ⏏ button (or the
+  Eject button in the header, or Ctrl+K → "Eject …") unmounts them.
+- **Network** shows what's connected right now (SMB shares, SFTP, WebDAV, phones – with ⏏ to disconnect) and
+  the servers you connected to before, so the next time it's one click. `+` (or Ctrl+K → *Connect to
+  Server*) opens the address field; *Browse Network* (`8`) finds file servers on your network.
 
 Scans run in the background, one per location: results appear while scanning, you can switch to other
 locations meanwhile (the scan keeps going), and cancel with Esc / the Cancel button / the spinner in the top bar. Quick Look (`Space`) plays videos and audio and shows all pages of PDFs; `Shift+↑↓`, `PgUp/PgDn`, `Home/End` scroll
@@ -123,7 +133,8 @@ Press `?` in the app for the full list. The essentials:
 - `Shift+↑/↓` mark (marks stay after letting go of Shift), `Insert` mark and move on, `Esc` clear marks
 - `Ctrl+G` Git panel (changes, commit, graph, branches, pull/push)
 - `F2` rename, `Ctrl+C/X/V` copy/cut/paste (cut items are greyed out until you paste them, `Esc` cancels the cut), `Ctrl+Shift+N` new folder, `Ctrl+N` new file (type name and extension, `Enter` creates, `Esc` cancels). Right-click → *Create New* also offers starters (text, Markdown, Python/shell script, HTML, JSON) and your `~/Templates`
-- `g h` home, `g d` downloads, `g o` documents, `g s` whole computer, `g g`/`G` top/bottom
+- `g h` home, `g d` downloads, `g o` documents, `g s` whole computer, `g g`/`G` top/bottom, `Ctrl+D` add the
+  folder to the sidebar
 - `t` treemap, `i` details panel, `Ctrl+B` sidebar, `.` hidden files (Settings → *Hidden files at the bottom*
   collects them below everything else), `Ctrl+R` rescan
 

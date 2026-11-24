@@ -171,3 +171,57 @@ def connect(url: str) -> str:
             raise OSError(r.stderr.strip() or "sshfs failed")
         return target
     raise OSError("To browse network shares, install the GVFS backends:  sudo pacman -S gvfs gvfs-smb sshfs")
+
+
+def describe_mount(mp: str, fs: str, src: str) -> tuple[str, str, str]:
+    """(title, kind, url) for a mounted network location – "media on nas", "Windows share", "smb://nas/media"."""
+    if fs == "gvfs":
+        scheme, _, rest = src.partition(":")
+        kv = dict(p.split("=", 1) for p in rest.split(",") if "=" in p)
+        host = kv.get("server") or kv.get("host") or ""
+        user = kv.get("user", "")
+        if scheme == "smb-share":
+            share = kv.get("share", "")
+            return (f"{share} on {host}" if share else host), "Windows share", f"smb://{host}/{share}"
+        if scheme == "sftp":
+            return host, "SSH", f"sftp://{user + '@' if user else ''}{host}/"
+        if scheme in ("dav", "davs"):
+            s = "davs" if kv.get("ssl") == "true" else "dav"
+            return host, "WebDAV", f"{s}://{host}{kv.get('prefix', '/').replace('%2F', '/')}"
+        if scheme == "ftp":
+            return host, "FTP", f"ftp://{host}/"
+        if scheme == "afp-volume":
+            return f"{kv.get('volume', '')} on {host}", "AFP", f"afp://{host}/{kv.get('volume', '')}"
+        if scheme in ("mtp", "gphoto2"):
+            return host.replace("_", " ") or "Phone", "Phone", ""
+        return host or src, scheme.upper(), ""
+    if fs in ("cifs", "smb3", "smbfs"):
+        host, _, share = src.lstrip("/").partition("/")
+        return (f"{share} on {host}" if share else host), "Windows share", f"smb://{host}/{share}"
+    if fs.startswith("nfs"):
+        host, _, path = src.partition(":")
+        return f"{os.path.basename(path.rstrip('/')) or path} on {host}", "NFS", f"nfs://{host}{path}"
+    if fs == "fuse.sshfs":
+        hp, _, path = src.partition(":")
+        host = hp.split("@")[-1]
+        return host, "SSH", f"sftp://{hp}/{path.lstrip('/')}"
+    return os.path.basename(mp.rstrip("/")) or mp, fs, ""
+
+
+def unmount_network(mp: str, fs: str):
+    """Disconnect a network location. Raises OSError with the reason."""
+    if fs == "gvfs" or "/gvfs/" in mp:
+        cmd = [["gio", "mount", "-u", mp]]
+    elif fs.startswith("fuse"):
+        cmd = [["fusermount3", "-u", mp], ["fusermount", "-u", mp]]
+    else:
+        cmd = [["umount", mp]]
+    err = ""
+    for c in cmd:
+        if not shutil.which(c[0]):
+            continue
+        r = subprocess.run(c, capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+        if r.returncode == 0:
+            return
+        err = r.stderr.strip()
+    raise OSError(err or "could not disconnect")
