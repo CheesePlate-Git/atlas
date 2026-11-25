@@ -83,9 +83,9 @@ def home_short(path: str) -> str:
 
 # ---------------------------------------------------------------- categories
 CATEGORIES = {
-    "Images": "jpg jpeg png gif webp bmp tif tiff heic heif svg raw cr2 cr3 nef arw dng psd xcf ico avif jxl",
-    "Videos": "mp4 mkv mov avi webm wmv flv m4v mpg mpeg 3gp ts",
-    "Music": "mp3 flac wav ogg oga m4a aac opus wma aiff alac mid midi",
+    "Images": "jpg jpeg png gif webp bmp tif tiff heic heif svg raw cr2 cr3 nef arw dng psd xcf ico avif jxl tga qoi exr hdr jp2 raf orf rw2 kra ora",
+    "Videos": "mp4 mkv mov avi webm wmv flv m4v mpg mpeg 3gp ts ogv m2ts mts vob",
+    "Music": "mp3 flac wav ogg oga m4a aac opus wma aiff alac mid midi ape wv dsf",
     "Documents": "pdf doc docx odt rtf txt md tex epub mobi xls xlsx ods csv ppt pptx odp pages key numbers djvu",
     "Archives": "zip rar 7z tar gz bz2 xz zst tgz tbz2 txz lz4 iso img dmg cab",
     "Programs": "appimage deb rpm flatpakref exe msi apk jar run bin pkg snap",

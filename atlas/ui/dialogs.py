@@ -414,7 +414,8 @@ class PdfView(QScrollArea):
 
 
 class QuickLook(QDialog):
-    """Space: preview images, PDFs, text, folders – and play videos and audio. ↑/↓ move through the list."""
+    """Space: preview images (WebP, HEIC, RAW … too), PDFs, office documents, e-books, Markdown, tables, fonts,
+    text, folders and archives – and play videos and audio. ↑/↓ move through the list."""
 
     def __init__(self, main):
         super().__init__(main)
@@ -462,11 +463,32 @@ class QuickLook(QDialog):
         self.time_lbl = label("0:00 / 0:00", "Muted")
         self.controls = QWidget()
         self.controls.setLayout(hbox(self.btn_play, self.slider, self.time_lbl, spacing=10))
+        self.media_meta = QLabel()
+        self.media_meta.setAlignment(Qt.AlignCenter)
+        self.media_meta.setTextFormat(Qt.RichText)
         self.media_lay.addWidget(self.audio_art, 1)
+        self.media_lay.addWidget(self.media_meta)
         self.media_lay.addWidget(self.controls)
         self.media_box.hide()
         self.pdf = PdfView()
         self.pdf.hide()
+
+        # rendered documents (Markdown, HTML, notebooks, e-books, font samples) and tables (CSV)
+        from PySide6.QtWidgets import QTableWidget, QTextBrowser
+        self.rich = QTextBrowser()
+        self.rich.setOpenLinks(False)
+        self.rich.setFocusPolicy(Qt.NoFocus)
+        self.rich.setStyleSheet(f"QTextBrowser {{ background: #111113; border: 1px solid {theme.BORDER}; "
+                                f"border-radius: 8px; padding: 14px 18px; font-size: 14px; color: {theme.TEXT}; }}")
+        self.table = QTableWidget()
+        self.table.setFocusPolicy(Qt.NoFocus)
+        self.table.setEditTriggers(QTableWidget.NoEditTriggers)
+        self.table.setAlternatingRowColors(True)
+        self.table.verticalHeader().setDefaultSectionSize(24)
+        self.movie = None           # animated GIF / WebP
+        self._gen = 0               # bumps on every file, so late background results are dropped
+        self._source = None         # (kind, path) of a rendered document – S shows its source
+        self._font_id = -1
 
         lay = QVBoxLayout(self)
         lay.setContentsMargins(18, 14, 18, 12)
@@ -477,6 +499,8 @@ class QuickLook(QDialog):
         lay.addWidget(self.info_scroll, 1)
         lay.addWidget(self.media_box, 1)
         lay.addWidget(self.pdf, 1)
+        lay.addWidget(self.rich, 1)
+        lay.addWidget(self.table, 1)
         self.node = None
 
     # ------------------------------------------------------------ media
@@ -559,7 +583,13 @@ class QuickLook(QDialog):
         self.sub.setText(f"{fmt.home_short(path)} · {fmt.size(n.size)} · modified {fmt.date(n.mtime)}")
         self.hint.setText("Space/Esc close · ↑↓ browse · Enter open")
         self.pdf.stop()
-        for w in (self.image, self.text, self.info_scroll, self.media_box, self.pdf):
+        self._stop_movie()
+        self._drop_font()
+        self._gen += 1
+        self._source = None
+        self.media_meta.setText("")
+        self.image.clear()
+        for w in (self.image, self.text, self.info_scroll, self.media_box, self.pdf, self.rich, self.table):
             w.hide()
         if n.is_dir:
             kids = (n.children or [])[:400]
@@ -585,57 +615,296 @@ class QuickLook(QDialog):
             path = real
         # archives: show what's inside
         from ..core import archives
-        if archives.is_archive(n.name) and self._show_archive(path):
+        if archives.is_archive(n.name) and fmt.ext(n.name) != "epub" and self._show_archive(path):
             return
-        cat = fmt.category(n.name)
-        if cat in ("Videos", "Music") and self._play(path, video=(cat == "Videos")):
-            return
-        img = None
-        if cat == "Images" and n.lsize < 80_000_000:
-            reader = QImageReader(path)
-            reader.setAutoTransform(True)
-            img = reader.read()
-        elif fmt.ext(n.name) == "pdf":
-            from ..core import thumbs
-            pages = thumbs.pdf_page_count(path) if thumbs.supported(n.name) else 0
-            if pages:
-                self.pdf.show()
-                self.pdf.load(path, pages)
-                self.sub.setText(self.sub.text() + f" · {pages} page{'s' if pages != 1 else ''}")
-                self.hint.setText("Space/Esc close · PgUp/PgDn · Shift ↑↓ scroll · Home/End · ↑↓ browse")
-                return
-            t = thumbs.thumbnail(path, 1400)
-            if t:
-                img = QImageReader(t).read()
-        if img is not None and not img.isNull():
-            dpr = self.devicePixelRatioF()
-            avail = self.size() - QSize(40, 110)
-            pm = QPixmap.fromImage(img).scaled(avail * dpr, Qt.KeepAspectRatio, Qt.SmoothTransformation)
-            pm.setDevicePixelRatio(dpr)
-            self.image.setPixmap(pm)
-            self.image.show()
-            return
-        try:
-            with open(path, "rb") as fh:
-                data = fh.read(200_000)
-        except OSError as e:
-            self.info.setText(f"Cannot be read: {e}")
-            self.info.setAlignment(Qt.AlignCenter)
-            self.info_scroll.show()
-            return
-        if b"\x00" not in data[:4096]:
-            self.text.setPlainText(data.decode("utf-8", errors="replace"))
-            self.text.verticalScrollBar().setValue(0)
-            self.text.show()
-            self.hint.setText("Space/Esc close · Shift ↑↓ scroll · PgUp/PgDn · ↑↓ browse · Enter open")
-            return
-        self.info.setText(f"{fmt.kind_label(n.name, False)}\n\nNo preview for this file type – press Enter to open it.")
+        self._preview_file(n, path)
+
+    # ------------------------------------------------------------ file previews
+    SCROLL_HINT = "Space/Esc close · Shift ↑↓ scroll · PgUp/PgDn · ↑↓ browse · Enter open"
+
+    def _later(self, work, done):
+        """Run `work` in the background; `done(result)` only if Quick Look still shows the same file."""
+        from .widgets import run_task
+        gen = self._gen
+        run_task(lambda **_: work(), on_done=lambda r: gen == self._gen and self.isVisible() and done(r),
+                 on_fail=lambda *_: gen == self._gen and done(None))
+
+    def _message(self, text):
+        self.info.setText(text)
         self.info.setAlignment(Qt.AlignCenter)
         self.info_scroll.show()
+
+    def _no_preview(self, n, why=""):
+        self._message(f"{fmt.kind_label(n.name, False)}\n\n{why or 'No preview for this file type'}"
+                      f" – press Enter to open it.")
+
+    def _show_image(self, img) -> bool:
+        if img is None or img.isNull():
+            return False
+        dpr = self.devicePixelRatioF()
+        avail = self.size() - QSize(40, 110)
+        src = QPixmap.fromImage(img)
+        if src.width() > avail.width() * dpr or src.height() > avail.height() * dpr:
+            src = src.scaled(avail * dpr, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+        src.setDevicePixelRatio(dpr)
+        for w in (self.info_scroll,):
+            w.hide()
+        self.image.setPixmap(src)
+        self.image.show()
+        return True
+
+    def _show_rich(self, kind: str, content: str, source_path: str | None = None):
+        """kind: "md" | "html"."""
+        self.rich.document().setDefaultStyleSheet(
+            f"a {{ color: {theme.ACCENT}; }} code, pre {{ font-family: '{theme.MONO}'; background: #1c1c20; }} "
+            f"h1, h2, h3 {{ color: {theme.TEXT}; }} td, th {{ padding: 3px 8px; }}")
+        if source_path:
+            self.rich.setSearchPaths([os.path.dirname(source_path)])   # relative images in Markdown/HTML
+        if kind == "md":
+            self.rich.setMarkdown(content)
+        else:
+            self.rich.setHtml(content)
+        self.rich.verticalScrollBar().setValue(0)
+        self.rich.show()
+
+    def _show_text(self, text: str, hint: str | None = None):
+        self.text.setPlainText(text)
+        self.text.verticalScrollBar().setValue(0)
+        self.text.show()
+        self.hint.setText(hint or self.SCROLL_HINT)
+
+    def _preview_file(self, n, path):  # noqa: C901 - one branch per kind of file
+        from ..core import thumbs
+        from . import quickviews as qv
+        e = fmt.ext(n.name)
+        cat = fmt.category(n.name)
+        t2, t3 = theme.TEXT, theme.TEXT3
+
+        # --- video & audio: play them, with facts and cover art
+        if cat in ("Videos", "Music") and self._play(path, video=(cat == "Videos")):
+            base = self.sub.text()
+
+            def facts(info):
+                if info:
+                    line = qv.media_line(info)
+                    if line:
+                        self.sub.setText(base + " · " + line)
+                    if cat == "Music":
+                        self.media_meta.setText(qv.tags_html(info, t2, t3))
+            self._later(lambda: thumbs.media_info(path), facts)
+            if cat == "Music":
+                self._later(lambda: thumbs.audio_cover(path, 700), self._set_cover)
+            return
+
+        # --- images: Qt reads most; WebP, TIFF, HEIC, AVIF … go through a converter if Qt can't
+        if e in thumbs.IMAGE_EXT and n.lsize < 200_000_000:
+            if thumbs.qt_can_read(n.name):
+                reader = QImageReader(path)
+                reader.setAutoTransform(True)
+                if reader.supportsAnimation() and reader.imageCount() != 1 and self._play_movie(path):
+                    return
+                img = reader.read()
+                if self._show_image(img):
+                    self.sub.setText(self.sub.text() + " · " + qv.image_size_text(img.width(), img.height()))
+                    return
+            if thumbs.supported(n.name):
+                self._message("Loading preview …")
+
+                def shown(png):
+                    if not png or not self._show_image(QImageReader(png).read()):
+                        self._no_preview(n, "This image couldn't be read")
+                self._later(lambda: thumbs.image(path, 2400), shown)
+                return
+
+        # --- PDF and office documents (LibreOffice turns them into a PDF)
+        if e == "pdf" or e in thumbs.OFFICE_EXT:
+            if e != "pdf" and not thumbs.office_supported():
+                self._no_preview(n, "Install LibreOffice to preview office documents")
+                return
+
+            def show_pdf(pdf):
+                pages = thumbs.pdf_page_count(pdf) if pdf else 0
+                if not pages:
+                    self.info_scroll.hide()
+                    self._no_preview(n, "This document couldn't be read")
+                    return
+                self.info_scroll.hide()
+                self.pdf.show()
+                self.pdf.load(pdf, pages)
+                self.sub.setText(self.sub.text() + f" · {pages} page{'s' if pages != 1 else ''}")
+                self.hint.setText("Space/Esc close · PgUp/PgDn · Shift ↑↓ scroll · Home/End · ↑↓ browse")
+            if e == "pdf":
+                show_pdf(path if thumbs.supported("x.pdf") else None)
+            else:
+                self._message("Converting with LibreOffice …")
+                self._later(lambda: thumbs.office_pdf(path), show_pdf)
+            return
+
+        # --- e-books: cover, title, the beginning of the text
+        if e == "epub":
+            self._message("Opening book …")
+
+            def book(info):
+                self.info_scroll.hide()
+                if not info:
+                    self._no_preview(n, "This book couldn't be read")
+                    return
+                body = qv.epub_html(info, t2, t3)
+                if info.get("cover"):
+                    from PySide6.QtCore import QUrl as _U
+                    body = (f'<p align="center"><img src="{_U.fromLocalFile(info["cover"]).toString()}" '
+                            f'height="320"></p>') + body
+                self._show_rich("html", body)
+                self.hint.setText(self.SCROLL_HINT)
+            self._later(lambda: thumbs.epub_info(path), book)
+            return
+
+        # --- fonts: samples in the font itself
+        if e in qv.FONT_EXT:
+            from PySide6.QtGui import QFontDatabase
+            self._drop_font()
+            fid = QFontDatabase.addApplicationFont(path)
+            fams = QFontDatabase.applicationFontFamilies(fid) if fid >= 0 else []
+            if fams:
+                self._font_id = fid
+                styles = QFontDatabase.styles(fams[0])
+                self._show_rich("html", qv.font_html(fams[0], ", ".join(styles[:6]), t2, t3))
+                self.sub.setText(self.sub.text() + f" · {fams[0]}")
+                return
+
+        # --- documents that read better rendered
+        if e in qv.MD_EXT or e in qv.HTML_EXT or e == "ipynb":
+            text = qv.notebook_markdown(path) if e == "ipynb" else qv.read_text(path)
+            if text is not None:
+                self._show_rich("html" if e in qv.HTML_EXT else "md", text, path)
+                self._source = path
+                self.hint.setText("Space/Esc close · S source · Shift ↑↓ scroll · ↑↓ browse · Enter open")
+                return
+        if e in qv.TABLE_EXT and self._show_table(path):
+            return
+        if e == "json":
+            text = qv.pretty_json(path)
+            if text is not None:
+                self._show_text(text)
+                return
+        if e == "torrent":
+            text = qv.torrent_summary(path)
+            if text is not None:
+                self._show_text(text)
+                return
+
+        # --- plain text, else the first bytes in hex
+        try:
+            with open(path, "rb") as fh:
+                data = fh.read(400_000)
+        except OSError as err:
+            self._message(f"Cannot be read: {err}")
+            return
+        if b"\x00" not in data[:4096]:
+            self._show_text(data.decode("utf-8", errors="replace"))
+            return
+        dump = qv.hex_dump(path)
+        if dump:
+            self._show_text(f"{fmt.kind_label(n.name, False)} – no preview for this type, these are its first "
+                            f"bytes (Enter opens it):\n\n{dump}")
+            return
+        self._no_preview(n)
+
+    def _set_cover(self, png):
+        if not png:
+            return
+        img = QImageReader(png).read()
+        if img.isNull():
+            return
+        dpr = self.devicePixelRatioF()
+        side = int(min(360, max(160, self.height() - 260)) * dpr)
+        pm = QPixmap.fromImage(img).scaled(side, side, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+        pm.setDevicePixelRatio(dpr)
+        self.audio_art.setPixmap(pm)
+
+    def _play_movie(self, path) -> bool:
+        from PySide6.QtGui import QMovie
+        mv = QMovie(path)
+        if not mv.isValid():
+            return False
+        mv.jumpToFrame(0)
+        size = mv.currentImage().size()
+        avail = self.size() - QSize(40, 110)
+        if size.width() > avail.width() or size.height() > avail.height():
+            mv.setScaledSize(size.scaled(avail, Qt.KeepAspectRatio))
+        self.movie = mv
+        self.image.setMovie(mv)
+        mv.start()
+        self.image.show()
+        frames = mv.frameCount()
+        self.sub.setText(self.sub.text() + f" · {size.width()}×{size.height()}"
+                         + (f" · {frames} frames" if frames > 1 else " · animated"))
+        return True
+
+    def _stop_movie(self):
+        if self.movie is not None:
+            self.movie.stop()
+            self.image.setMovie(None)
+            self.movie.deleteLater()
+            self.movie = None
+
+    def _drop_font(self):
+        if self._font_id >= 0:
+            from PySide6.QtGui import QFontDatabase
+            QFontDatabase.removeApplicationFont(self._font_id)
+            self._font_id = -1
+
+    def _show_table(self, path) -> bool:
+        from PySide6.QtWidgets import QTableWidgetItem
+        from . import quickviews as qv
+        rows, more = qv.table_rows(path)
+        if not rows:
+            return False
+        head, body = rows[0], rows[1:]
+        cols = max(len(r) for r in rows)
+        self.table.clear()
+        self.table.setColumnCount(cols)
+        self.table.setRowCount(len(body))
+        self.table.setHorizontalHeaderLabels(head + [""] * (cols - len(head)))
+        for r, row in enumerate(body):
+            for c, v in enumerate(row):
+                self.table.setItem(r, c, QTableWidgetItem(v))
+        self.table.resizeColumnsToContents()
+        for c in range(cols):
+            self.table.setColumnWidth(c, min(self.table.columnWidth(c), 320))
+        self.table.scrollToTop()
+        self.table.show()
+        self.sub.setText(self.sub.text() + f" · {fmt.num(len(body))}{'+' if more else ''} rows · {cols} columns")
+        self.hint.setText(self.SCROLL_HINT)
+        return True
+
+    def toggle_source(self):
+        """S: Markdown/HTML/notebooks rendered ⇄ as source text."""
+        if not self._source:
+            return
+        from . import quickviews as qv
+        if self.rich.isVisible():
+            self.rich.hide()
+            self._show_text(qv.read_text(self._source) or "",
+                            "Space/Esc close · S rendered · Shift ↑↓ scroll · ↑↓ browse · Enter open")
+        else:
+            self.text.hide()
+            n = self.node
+            if n is not None:
+                self._source = None
+                self._preview_file(n, self._source_path_for(n))
+
+    def _source_path_for(self, n):
+        path = n.path()
+        if self.main.archive_of(path) is not None:
+            return self.main.real_path(path, max_size=300_000_000) or path
+        return path
 
     def hideEvent(self, e):
         self.stop_media()
         self.pdf.stop()
+        self._stop_movie()
+        self._gen += 1
         super().hideEvent(e)
         self.main.activateWindow()
 
@@ -672,6 +941,10 @@ class QuickLook(QDialog):
             return self.text.verticalScrollBar()
         if self.info_scroll.isVisible():
             return self.info_scroll.verticalScrollBar()
+        if self.rich.isVisible():
+            return self.rich.verticalScrollBar()
+        if self.table.isVisible():
+            return self.table.verticalScrollBar()
         return None
 
     def keyPressEvent(self, e):
@@ -696,6 +969,8 @@ class QuickLook(QDialog):
             self.main.move_selection(-1)
         elif t == "p":
             self.toggle_play()
+        elif t == "s" and self._source is not None:
+            self.toggle_source()
         elif k == Qt.Key_Right:
             self.seek(5000)
         elif k == Qt.Key_Left:
@@ -743,8 +1018,9 @@ SHORTCUTS = [
         ("Ctrl ,", "Settings (content preview …)"),
     ]),
     ("Files", [
-        ("Space", "Quick Look (preview, plays video & audio)"),
-        ("Shift ↑↓  ·  PgUp/PgDn", "Quick Look: scroll text, PDFs, folders"),
+        ("Space", "Quick Look: images (WebP, HEIC, RAW …), PDF, Office, EPUB, Markdown, CSV, fonts; plays media"),
+        ("Shift ↑↓  ·  PgUp/PgDn", "Quick Look: scroll documents, text, tables"),
+        ("S  (Quick Look)", "Markdown / HTML / notebook: rendered ⇄ source"),
         ("Enter  ·  o", "Open with default app"),
         ("Drag & drop", "Drag files into other apps · drop files onto Atlas"),
         ("Ctrl Enter", "Open with … (choose app, “always”)"),

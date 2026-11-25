@@ -58,8 +58,16 @@ last (passing through in under two seconds doesn't count).
   Server*) opens the address field; *Browse Network* (`8`) finds file servers on your network.
 
 Scans run in the background, one per location: results appear while scanning, you can switch to other
-locations meanwhile (the scan keeps going), and cancel with Esc / the Cancel button / the spinner in the top bar. Quick Look (`Space`) plays videos and audio and shows all pages of PDFs; `Shift+↑↓`, `PgUp/PgDn`, `Home/End` scroll
-PDFs, text and folder previews.
+locations meanwhile (the scan keeps going), and cancel with Esc / the Cancel button / the spinner in the top bar. Quick Look (`Space`) previews nearly everything:
+
+- **Images** – JPEG, PNG, GIF and animated WebP/GIF, SVG, PSD, XCF, camera RAW, JPEG XL … and the formats Qt can't
+  read itself on your system (WebP, TIFF, HEIC, AVIF) through `vipsthumbnail` or ImageMagick. The size is shown.
+- **Documents** – all pages of PDFs; Word, Excel, PowerPoint, OpenDocument, RTF via LibreOffice (converted once,
+  cached); EPUB books with cover and the start of the text.
+- **Rendered** – Markdown, HTML and Jupyter notebooks (`S` toggles the source), CSV/TSV as a table, JSON pretty
+  printed, fonts as type samples, torrents with their file list.
+- **Media** – videos and audio play, with resolution/codec/length; music shows its cover and tags.
+- Everything else: text as text, binaries as a hex dump. `Shift+↑↓`, `PgUp/PgDn`, `Home/End` scroll.
 
 Scans are saved (`~/.cache/atlas-files/scans`), so every location you've opened before shows up instantly – also
 after a reboot. Each one is rescanned once per start in the background (the spinner in the top bar, "Updating …" in

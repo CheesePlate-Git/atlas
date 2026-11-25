@@ -6,6 +6,8 @@ from . import fmt
 TEXT_EXT = set(fmt.CATEGORIES["Code"].split()) | {
     "txt", "md", "csv", "log", "ini", "cfg", "conf", "toml", "yaml", "yml", "json", "xml", "html", "htm",
     "tex", "rst", "srt", "gpx", "desktop", "service", "env", "gitignore", "lua", "vim", "properties", "sql",
+    "tsv", "vtt", "ass", "nfo", "diff", "patch", "org", "adoc", "bib", "jsonl", "ndjson", "lock", "cmake", "mk",
+    "nix", "zig", "dart", "r", "pl", "vue", "svelte", "ps1", "bat", "markdown", "rss", "svg", "editorconfig",
 }
 MAX_BYTES = 6000
 

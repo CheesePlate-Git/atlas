@@ -156,6 +156,12 @@ class TreemapWidget(QWidget):
                 img = reader.read()
                 if not img.isNull():
                     res = ("img", img)
+            else:   # WebP/HEIC … that Qt can't read: use the thumbnail if the details panel made one already
+                from ..core import thumbs
+                png = thumbs.cached(path, 520)
+                img = QImageReader(png).read() if png else None
+                if img is not None and not img.isNull():
+                    res = ("img", img.scaled(360, 360, Qt.KeepAspectRatio, Qt.SmoothTransformation))
         elif preview.is_text_candidate(node.name, node.lsize):
             t = preview.text_snippet(path)
             if t:
