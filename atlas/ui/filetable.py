@@ -281,10 +281,34 @@ class FileTable(QTableView):
         super().leaveEvent(e)
 
     # ------------------------------------------------------------ cursor ring
+    def set_drop_row(self, ix):
+        """While dragging: the folder row a drop would go into (None = none)."""
+        new = QPersistentModelIndex(ix) if ix is not None and ix.isValid() else None
+        if new != getattr(self, "_drop_row", None):
+            self._drop_row = new
+            self.viewport().update()
+
+    def _paint_drop_row(self):
+        ix = getattr(self, "_drop_row", None)
+        if ix is None or not ix.isValid():
+            return
+        r = self.visualRect(self.model().index(ix.row(), 0))
+        if not r.isValid():
+            return
+        r.setLeft(0)
+        r.setRight(self.viewport().width() - 1)
+        p = QPainter(self.viewport())
+        p.setRenderHint(QPainter.Antialiasing)
+        p.setPen(QPen(QColor(theme.ACCENT), 2))
+        p.setBrush(QColor(10, 132, 255, 45))
+        p.drawRoundedRect(QRectF(r).adjusted(1, 1, -1, -1), 5, 5)
+        p.end()
+
     def paintEvent(self, e):
         self._is_multi = self.marking()
         super().paintEvent(e)
         self._paint_hidden_divider()
+        self._paint_drop_row()
         cur = self.currentIndex()
         if not cur.isValid() or not self._is_multi:
             return

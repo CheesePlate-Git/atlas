@@ -46,6 +46,8 @@ def chord_for(path: str) -> str:
         if os.path.isdir(p):
             keys[p] = "g p"
             break
+    from ..core.fileops import trash_files_dir
+    keys[trash_files_dir()] = "g t"
     return keys.get(path, "")
 
 

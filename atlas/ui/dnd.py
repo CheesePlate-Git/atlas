@@ -95,6 +95,14 @@ def for_item_view(view: QAbstractItemView, get_paths):
     return FileDragSource(view.viewport(), get_paths, can_start)
 
 
+def same_device(paths, dest) -> bool:
+    try:
+        dev = os.stat(dest).st_dev
+        return all(os.lstat(p).st_dev == dev for p in paths)
+    except OSError:
+        return False
+
+
 class FileDropTarget(QObject):
     """Accepts dropped files on a widget. `target_dir(pos)` gives the folder to drop into (or None);
     `on_drop(paths, dest, move)` does the work. Asks Copy/Move like other file managers;
@@ -107,6 +115,19 @@ class FileDropTarget(QObject):
         self.on_drop = on_drop
         widget.setAcceptDrops(True)
         widget.installEventFilter(self)
+
+    @staticmethod
+    def _internal_move(e, dest, srcs) -> bool:
+        mods = e.modifiers()
+        return e.source() is not None and not mods & (Qt.ControlModifier | Qt.ShiftModifier) and \
+            same_device(srcs, dest)
+
+    def _action(self, e, dest):
+        if e.modifiers() & Qt.ShiftModifier:
+            return Qt.MoveAction
+        if e.modifiers() & Qt.ControlModifier:
+            return Qt.CopyAction
+        return Qt.MoveAction if self._internal_move(e, dest, local_paths(e.mimeData())) else Qt.CopyAction
 
     def _dest(self, e):
         paths = local_paths(e.mimeData())
@@ -125,10 +146,19 @@ class FileDropTarget(QObject):
 
     def eventFilter(self, obj, e):
         t = e.type()
+        if t == QEvent.DragEnter and local_paths(e.mimeData()):
+            # always take the drag on entering – a widget that ignores DragEnter gets no DragMove after it,
+            # so starting over the files' own folder would make every folder row unreachable
+            e.setDropAction(Qt.CopyAction)
+            e.accept()
+            dest, _ = self._dest(e)
+            if dest:
+                e.setDropAction(self._action(e, dest))
+            return True
         if t in (QEvent.DragEnter, QEvent.DragMove):
             dest, srcs = self._dest(e)
             if dest:
-                e.setDropAction(Qt.MoveAction if e.modifiers() & Qt.ShiftModifier else Qt.CopyAction)
+                e.setDropAction(self._action(e, dest))
                 e.accept()
             else:
                 e.ignore()
@@ -138,7 +168,10 @@ class FileDropTarget(QObject):
             if not dest:
                 e.ignore()
                 return True
-            move = ask_copy_move(self.w, self.w.mapToGlobal(e.position().toPoint()), dest, e.modifiers())
+            if self._internal_move(e, dest, srcs):
+                move = True        # dragged within Atlas on the same disk: move, like every file manager
+            else:
+                move = ask_copy_move(self.w, self.w.mapToGlobal(e.position().toPoint()), dest, e.modifiers())
             if move is None:
                 e.ignore()
                 return True
@@ -147,3 +180,50 @@ class FileDropTarget(QObject):
             self.on_drop(srcs, dest, move)
             return True
         return False
+
+
+class SpringLoad(QObject):
+    """While files are dragged over a list: highlight the folder row under the cursor, and open that
+    folder after hovering a moment – so you can drag into a sub-sub-folder without letting go."""
+
+    DELAY = 750
+
+    def __init__(self, view, folder_at, open_folder):
+        """folder_at(pos) -> (index, path) of a folder row or None; open_folder(path) shows it."""
+        super().__init__(view)
+        from PySide6.QtCore import QTimer
+        self.view = view
+        self.folder_at = folder_at
+        self.open_folder = open_folder
+        self.cur: tuple | None = None
+        self.timer = QTimer(self, singleShot=True, interval=self.DELAY, timeout=self._fire)
+        view.viewport().installEventFilter(self)
+
+    def _set(self, hit):
+        self.cur = hit
+        if hasattr(self.view, "set_drop_row"):
+            self.view.set_drop_row(hit[0] if hit else None)
+
+    def eventFilter(self, obj, e):
+        t = e.type()
+        if t in (QEvent.DragEnter, QEvent.DragMove):
+            paths = local_paths(e.mimeData())
+            hit = self.folder_at(e.position().toPoint()) if paths else None
+            if hit is not None and any(os.path.realpath(p) == os.path.realpath(hit[1]) for p in paths):
+                hit = None          # never into the folder that is being dragged
+            if (hit and hit[1]) != (self.cur and self.cur[1]):
+                self._set(hit)
+                if hit:
+                    self.timer.start()
+                else:
+                    self.timer.stop()
+        elif t in (QEvent.DragLeave, QEvent.Drop):
+            self.timer.stop()
+            self._set(None)
+        return False
+
+    def _fire(self):
+        hit = self.cur
+        self._set(None)
+        if hit:
+            self.open_folder(hit[1])

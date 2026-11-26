@@ -7,7 +7,7 @@ import os
 from PySide6.QtCore import QItemSelectionModel, QSize, Qt
 from PySide6.QtGui import QResizeEvent
 from PySide6.QtWidgets import (QBoxLayout, QSizePolicy, QHBoxLayout, QLabel, QMessageBox, QPushButton, QSplitter, QVBoxLayout, QWidget,
-                               QFrame)
+                               QFrame, QLineEdit)
 
 from ..core import archives, fmt
 from ..core.model import Node
@@ -17,15 +17,97 @@ from .treemap import TreemapWidget
 from .widgets import FilterEdit, Spinner, StatBlock, button, hbox, label, vbox
 
 
+class PathEdit(QLineEdit):
+    """The path bar in edit mode: Enter goes there, Esc (or clicking elsewhere) leaves it."""
+
+    def __init__(self, done):
+        super().__init__()
+        self.done = done
+        self.setObjectName("PathEdit")
+        self.setStyleSheet(f"QLineEdit#PathEdit {{ background: {theme.CARD}; border: 1px solid {theme.ACCENT}; "
+                           f"border-radius: 6px; padding: 1px 6px; font-size: 12px; }}")
+
+    def keyPressEvent(self, e):
+        if e.key() in (Qt.Key_Return, Qt.Key_Enter):
+            self.done(self.text().strip())
+            return
+        if e.key() == Qt.Key_Escape:
+            self.done(None)
+            return
+        super().keyPressEvent(e)
+
+    def focusOutEvent(self, e):
+        super().focusOutEvent(e)
+        if self.isVisible() and e.reason() != Qt.PopupFocusReason:   # not for its own context menu
+            self.done(None)
+
+
 class Breadcrumb(QWidget):
-    def __init__(self, on_click):
+    """The path above the list: click a part to go there; click the free space next to it (or double-click,
+    or Ctrl+Shift+L) to type a path – it starts selected, so Ctrl+C copies it. Right-click: copy path."""
+
+    def __init__(self, on_click, on_path=None):
         super().__init__()
         self.on_click = on_click
-        self.lay = QHBoxLayout(self)
+        self.on_path = on_path
+        self.path = ""
+        self.crumbs = QWidget()
+        self.lay = QHBoxLayout(self.crumbs)
         self.lay.setContentsMargins(0, 0, 0, 0)
         self.lay.setSpacing(1)
+        self.edit = PathEdit(self._edit_done)
+        self.edit.hide()
+        outer = QHBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.addWidget(self.crumbs, 1)
+        outer.addWidget(self.edit, 1)
+        self.crumbs.setCursor(Qt.IBeamCursor)
+        self.crumbs.setToolTip("Click next to the path to type one · right-click to copy it")
+        self.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.customContextMenuRequested.connect(self._menu)
+
+    def mousePressEvent(self, e):
+        if e.button() == Qt.LeftButton and self.on_path is not None:
+            self.start_edit()
+            return
+        super().mousePressEvent(e)
+
+    def start_edit(self):
+        if not self.path or self.on_path is None:
+            return
+        self.edit.setText(self.path)
+        self.crumbs.hide()
+        self.edit.show()
+        self.edit.setFocus(Qt.ShortcutFocusReason)
+        self.edit.selectAll()
+
+    def _edit_done(self, text):
+        self.edit.hide()
+        self.crumbs.show()
+        if text and self.on_path is not None:
+            self.on_path(text)
+        elif text is None:
+            w = self.window()
+            if hasattr(w, "restore_key_focus"):
+                w.restore_key_focus(force=True)
+
+    def copy_path(self):
+        from PySide6.QtGui import QGuiApplication
+        QGuiApplication.clipboard().setText(self.path)
+        w = self.window()
+        if hasattr(w, "toast"):
+            w.toast(f"Copied {fmt.home_short(self.path)}", "ok", ms=1600)
+
+    def _menu(self, pos):
+        from PySide6.QtWidgets import QMenu
+        m = QMenu(self)
+        m.addAction(icons.icon("copy"), "Copy Path", self.copy_path)
+        if self.on_path is not None:
+            m.addAction(icons.icon("doc"), "Edit Path …\tCtrl+Shift+L", self.start_edit)
+        m.exec(self.mapToGlobal(pos))
 
     def set_node(self, node: Node, root_label: str):
+        self.path = node.path()
         while self.lay.count():
             it = self.lay.takeAt(0)
             if it.widget():
@@ -51,6 +133,8 @@ class Breadcrumb(QWidget):
             b.setCursor(Qt.PointingHandCursor)
             b.setFocusPolicy(Qt.NoFocus)
             b.clicked.connect(lambda _=False, nn=n: self.on_click(nn))
+            b.setContextMenuPolicy(Qt.CustomContextMenu)
+            b.customContextMenuRequested.connect(lambda pos, bb=b: self._menu(bb.mapTo(self, pos)))
             self.lay.addWidget(b)
         self.lay.addStretch(1)
 
@@ -71,7 +155,7 @@ class ExplorerPage(QWidget):
 
         # header -------------------------------------------------------------
         self.title_lbl = label("—", "Title")
-        self.crumbs = Breadcrumb(lambda n: self.show_node(n))
+        self.crumbs = Breadcrumb(lambda n: self.show_node(n), lambda p: self.main.open_typed_path(p))
         self.last_scan = StatBlock("Last Scan", "—")
         self.last_scan.val.setStyleSheet("font-weight: 600;")
         self.st_scanned = StatBlock("Scanned")

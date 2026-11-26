@@ -72,8 +72,52 @@ def empty_dir_contents(path: str) -> int:
     return freed_errors
 
 
+def trash_dir() -> str:
+    base = os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share")
+    return os.path.join(base, "Trash")
+
+
+def trash_files_dir() -> str:
+    return os.path.join(trash_dir(), "files")
+
+
+def in_trash(path: str) -> bool:
+    """Directly inside the trash (an item that can be restored)."""
+    return os.path.dirname(os.path.abspath(path)) == trash_files_dir()
+
+
+def trash_origin(path: str) -> str | None:
+    """Where a trashed item came from (from its .trashinfo)."""
+    from urllib.parse import unquote
+    info = os.path.join(trash_dir(), "info", os.path.basename(path) + ".trashinfo")
+    try:
+        with open(info, encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                if line.startswith("Path="):
+                    return unquote(line[5:].strip())
+    except OSError:
+        return None
+    return None
+
+
+def restore_from_trash(path: str) -> str:
+    """Put a trashed item back where it was. Returns the restored path; raises OSError with the reason."""
+    orig = trash_origin(path)
+    if not orig:
+        raise OSError(f"No record of where {os.path.basename(path)} came from")
+    if os.path.lexists(orig):
+        raise OSError(f"{orig} already exists")
+    os.makedirs(os.path.dirname(orig), exist_ok=True)
+    shutil.move(path, orig)
+    try:
+        os.remove(os.path.join(trash_dir(), "info", os.path.basename(path) + ".trashinfo"))
+    except OSError:
+        pass
+    return orig
+
+
 def empty_trash() -> bool:
-    base = os.path.expanduser("~/.local/share/Trash")
+    base = trash_dir()
     ok = True
     for sub in ("files", "info", "expunged"):
         p = os.path.join(base, sub)

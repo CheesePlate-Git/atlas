@@ -206,6 +206,13 @@ class Places(QObject):
             self.items = []
         if not self.custom:
             self.items = default_places()
+        elif not s.value("sidebar/trash_added", False, type=bool):
+            # lists arranged before the Trash entry existed get it once (remove it and it stays away)
+            t = trash_place()
+            if t and not self.contains(t["path"]):
+                self.items.append(t)
+                s.setValue("sidebar/places", json.dumps(self.items))
+        s.setValue("sidebar/trash_added", True)
         try:
             raw = s.value("sidebar/servers", "[]")
             data = json.loads(raw) if isinstance(raw, str) else []
@@ -311,6 +318,9 @@ CODE_DIRS = ("Projects", "Projekte", "code", "dev", "src")
 
 
 def icon_for(path: str) -> str:
+    from ..core.fileops import trash_files_dir
+    if path == trash_files_dir():
+        return "trash"
     h = os.path.expanduser("~")
     if path == "/":
         return "drive"
@@ -326,6 +336,9 @@ def icon_for(path: str) -> str:
 
 
 def _title_for(path: str) -> str:
+    from ..core.fileops import trash_files_dir
+    if path == trash_files_dir():
+        return "Trash"
     if path == "/":
         return "Computer"
     if path == os.path.expanduser("~"):
@@ -346,7 +359,20 @@ def default_places() -> list[dict]:
         if os.path.isdir(p):
             out.append({"path": p, "title": extra, "icon": "code"})
             break
+    t = trash_place()
+    if t:
+        out.append(t)
     return out
+
+
+def trash_place() -> dict | None:
+    from ..core.fileops import trash_files_dir
+    p = trash_files_dir()
+    try:
+        os.makedirs(p, exist_ok=True)      # what every desktop does on first use
+    except OSError:
+        return None
+    return {"path": p, "title": "Trash", "icon": "trash"}
 
 
 _places: Places | None = None

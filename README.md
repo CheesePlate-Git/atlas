@@ -44,6 +44,19 @@ Keys `1`–`8` switch views; in the sidebar the tools sit in the *Tools* row abo
 unfolds a small panel upwards. `Ctrl+K` also lists the folders you visited
 last (passing through in under two seconds doesn't count).
 
+**Live updates**: the folder on screen (and the other side in dual view) is watched – when another program
+creates, deletes or renames something there, the list changes right away.
+
+**Path bar**: click next to the path (or `Ctrl+Shift+L`) to type a path – it starts selected, so `Ctrl+C`
+copies it; `Enter` goes there (a file: its folder, with the file selected). Right-click copies the path.
+
+**Dragging**: drag files or folders onto a folder row to put them there; hover a folder for a moment and it
+opens, so you can keep going into sub-folders. Within Atlas on the same disk this moves (`Ctrl` copies);
+from other apps Atlas asks.
+
+**Trash** is under Locations (`g t`): right-click an item → *Restore* puts it back where it was;
+Ctrl+K → *Empty Trash*.
+
 **The sidebar** has three sections; click a heading to fold it (Atlas remembers).
 
 - **Locations** are yours to arrange. `Ctrl+D` (or right-click a folder → *Add to Sidebar*, or the `+` next to

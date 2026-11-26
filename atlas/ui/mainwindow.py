@@ -262,6 +262,7 @@ class MainWindow(QMainWindow):
         self.active_side = "left"
         self.pane = SidePane(self)
         self.pane.hide()
+        self.pane.navigated.connect(lambda _p: self.update_live_watch())
         self.center_split = QSplitter(Qt.Horizontal)
         self.center_split.setChildrenCollapsible(False)
         self.center_split.setHandleWidth(1)
@@ -322,6 +323,12 @@ class MainWindow(QMainWindow):
         # auto sorting of downloads
         self.watcher = QFileSystemWatcher(self)
         self.watcher.directoryChanged.connect(lambda _: self.autosort_timer.start())
+        # the folders on screen: changes by other programs show up right away
+        self.live_watch = QFileSystemWatcher(self)
+        self.live_watch.directoryChanged.connect(self._dir_changed_outside)
+        self._changed_dirs: set[str] = set()
+        self._syncing = False
+        self.sync_timer = QTimer(self, singleShot=True, interval=200, timeout=self._sync_changed_dirs)
         self.autosort_timer = QTimer(self, singleShot=True, interval=45_000, timeout=self._autosort)
         self.set_autosort(self.settings.value("sort/auto", False, type=bool), quiet=True)
 
@@ -1169,6 +1176,148 @@ class MainWindow(QMainWindow):
 
     def selected_paths(self) -> list[str]:
         return [n.path() for n in self.selected()]
+
+    def restore_from_trash(self, paths):
+        done, errors = [], []
+        for p in paths:
+            try:
+                done.append(fileops.restore_from_trash(p))
+            except OSError as e:
+                errors.append(str(e))
+        self.sync_dirs({fileops.trash_files_dir(), *(os.path.dirname(o) for o in done)})
+        if done:
+            self.toast(f"Restored {os.path.basename(done[0])} to {fmt.home_short(os.path.dirname(done[0]))}"
+                       if len(done) == 1 else f"Restored {len(done)} items", "ok", ms=3000)
+        if errors:
+            self.toast(errors[0], "error", ms=6000)
+
+    def empty_trash(self):
+        if not self.confirm("Empty the trash?", "Everything in the trash will be deleted permanently. "
+                            "This cannot be undone.", "Empty Trash"):
+            return
+        run_task(lambda **_: fileops.empty_trash(),
+                 on_done=lambda _: (self.sync_dirs({fileops.trash_files_dir()}),
+                                    self.toast("Trash emptied", "ok")),
+                 on_fail=lambda m: self.toast(f"Could not empty the trash: {m}", "error"))
+
+    def open_typed_path(self, text: str):
+        """A path typed into the path bar: go to the folder, or to the file's folder with the file selected."""
+        p = os.path.abspath(os.path.expanduser(os.path.expandvars(text.strip().strip("'\""))))
+        if text.startswith("file://"):
+            p = QUrl(text).toLocalFile()
+        if os.path.isdir(p):
+            self.goto_path(p)
+        elif os.path.lexists(p):
+            self.open_location(os.path.dirname(p), then_select=p)
+        else:
+            self.toast(f"{fmt.home_short(p)} doesn't exist", "warn", ms=2600)
+            return
+        self.restore_key_focus(force=True)
+
+    # ------------------------------------------------------------ live updates
+    def update_live_watch(self):
+        """Watch the folder(s) on screen: the list and, in dual view, the other side."""
+        want = set()
+        n = self.explorer.node
+        if n is not None and self.ws is not None and not self.ws.archive:
+            want.add(n.path())
+        if self.dual_on() and self.pane.path:
+            want.add(self.pane.path)
+        have = set(self.live_watch.directories())
+        if have - want:
+            self.live_watch.removePaths(list(have - want))
+        add = [d for d in want - have if os.path.isdir(d)]
+        if add:
+            self.live_watch.addPaths(add)
+
+    def _dir_changed_outside(self, path):
+        self._changed_dirs.add(path)
+        if not self.sync_timer.isActive():
+            self.sync_timer.start()     # gather a burst of changes, but never wait longer than this
+
+    def _sync_changed_dirs(self):
+        if self._syncing:
+            self.sync_timer.start()
+            return
+        dirs, self._changed_dirs = self._changed_dirs, set()
+        if self.dual_on() and self.pane.path in dirs:
+            self.pane.reload()
+        self.sync_dirs(dirs)
+        self.update_live_watch()        # a watched folder that was deleted drops out
+
+    def sync_dirs(self, dirs):
+        """Bring folders of the scanned tree up to date with the disk, cheaply: only their own entries are
+        read again; new items are scanned, removed ones dropped, changed files re-read. Runs in the
+        background and doesn't touch a tree that is still being scanned."""
+        tree, ws = self.tree, self.ws
+        if tree is None or ws is None or ws.archive or ws.task is not None:
+            return
+        jobs = []
+        for d in dirs:
+            n = tree.find(d)
+            if n is not None and n.is_dir:
+                jobs.append((d, n, {c.name: (c.is_dir, c.lsize, c.mtime) for c in (n.children or [])}))
+        if not jobs:
+            return
+
+        def work(progress=None, cancel=None):
+            plans = []
+            for d, n, known in jobs:
+                try:
+                    names = set(os.listdir(d))
+                except OSError:
+                    plans.append((n, None, [], []))         # the folder itself is gone
+                    continue
+                removed = [k for k in known if k not in names]
+                fresh = []
+                for name in names:
+                    p = os.path.join(d, name)
+                    old = known.get(name)
+                    try:
+                        if old is None:
+                            fresh.append(M.scan_item(p, n))
+                        elif not old[0]:
+                            st = os.lstat(p)
+                            if st.st_size != old[1] or st.st_mtime != old[2]:
+                                fresh.append(M.stat_node(p, n))
+                    except OSError:
+                        continue
+                plans.append((n, d, removed, fresh))
+            return plans
+
+        def done(plans):
+            self._syncing = False
+            if self.tree is not tree:
+                return
+            changed = False
+            for n, d, removed, fresh in plans:
+                if not n.is_attached_to(tree):
+                    continue
+                if d is None:                           # deleted: drop it, step out if we were inside
+                    cur = self.explorer.node
+                    inside = cur is not None and (cur is n or any(a is n for a in cur.ancestors()))
+                    parent = n.parent
+                    if parent is not None:
+                        M.detach(n)
+                        changed = True
+                        if inside:
+                            self.goto_node(parent)
+                    continue
+                for name in removed:
+                    c = n.child(name)
+                    if c is not None:
+                        M.detach(c)
+                        changed = True
+                for c in fresh:
+                    M.attach(n, c)
+                    changed = True
+            if changed:
+                self.explorer.reload()
+                self.explorer.treemap.invalidate()
+                self.sidebar.refresh_disk()
+                self._git_changed()
+        self._syncing = True
+        run_task(work, on_done=done, on_fail=lambda *_: setattr(self, "_syncing", False))
 
     def key_view(self):
         """The list the keyboard works on: the active side in dual view, else the current view's list."""
@@ -2428,6 +2577,12 @@ class MainWindow(QMainWindow):
             n = ix.data(Qt.UserRole + 1) if ix.isValid() else None
             return n.path() if n is not None and n.is_dir else pn.path
         self._dnd.append(dnd.FileDropTarget(pn.table.viewport(), dest, self.transfer_paths))
+
+        def pane_folder(pos):
+            ix = pn.table.indexAt(pos)
+            n = ix.data(Qt.UserRole + 1) if ix.isValid() else None
+            return (ix, n.path()) if n is not None and n.is_dir else None
+        self._dnd.append(dnd.SpringLoad(pn.table, pane_folder, lambda p: pn.load(p)))
         if self.settings.value("dual", False, type=bool):
             QTimer.singleShot(0, lambda: self.toggle_dual(True))
 
@@ -2522,6 +2677,13 @@ class MainWindow(QMainWindow):
                 return n.path()
             return ex.node.path() if ex.node is not None else None
         self._dnd.append(dnd.FileDropTarget(ex.table.viewport(), table_dest, self.transfer_paths))
+
+        def table_folder(pos):
+            ix = ex.table.indexAt(pos)
+            n = ex.proxy.data(ix, Qt.UserRole + 1) if ix.isValid() else None
+            return (ix, n.path()) if n is not None and getattr(n, "is_dir", False) else None
+        # hover a folder while dragging and it opens (installed after the drop target, so it sees events first)
+        self._dnd.append(dnd.SpringLoad(ex.table, table_folder, lambda p: self.goto_path(p)))
         # files dropped on a tab go into that tab's folder
         self._dnd.append(dnd.FileDropTarget(
             self.tabbar, lambda pos: (self.tabs[self.tabbar.tabAt(pos)].path if self.tabbar.tabAt(pos) >= 0 else None),
@@ -2586,6 +2748,13 @@ class MainWindow(QMainWindow):
             m.addAction(icons.icon("link"), "Copy Path\tY", self.copy_path)
             m.exec(pos)
             return
+
+        # --- in the trash: put it back
+        if all(fileops.in_trash(p) for p in paths):
+            orig = fileops.trash_origin(paths[0])
+            where = fmt.home_short(os.path.dirname(orig)) if orig and not many else "where they were"
+            m.addAction(icons.icon("undo"), f"Restore to {where}", lambda: self.restore_from_trash(paths))
+            m.addSeparator()
 
         # --- open
         default = None if n.is_dir else fileops.default_app_for(paths[0])
@@ -2732,6 +2901,9 @@ class MainWindow(QMainWindow):
             Command("Discard Pile", "pile", lambda: self.switch_view(6), "7", "delete marked"),
             Command("Tools …", "grid", self.sidebar.toggle_tools, "", "tools menu clean duplicates virus popup"),
             Command("Network", "globe", lambda: self.switch_view(7), "8", "smb sftp server share connect"),
+            Command("Trash", "trash", lambda: self.goto_path(fileops.trash_files_dir()), "g t",
+                    "bin deleted restore wastebasket"),
+            Command("Empty Trash …", "trash", self.empty_trash, "", "bin delete permanently wastebasket"),
             Command("Connect to Server …", "link", self.connect_to_server_prompt, "", "smb sftp ssh nas share mount"),
             Command("Add / Remove Folder in Sidebar", "sidebar", self.toggle_sidebar_place, "Ctrl D",
                     "favorite bookmark pin place location"),
@@ -2845,6 +3017,11 @@ class MainWindow(QMainWindow):
                 return True
             if key in (Qt.Key_K, Qt.Key_P) and not shift:
                 self.palette.open()
+                return True
+            if key == Qt.Key_L and shift:
+                if self.current_view != 0:
+                    self.switch_view(0)
+                self.explorer.crumbs.start_edit()
                 return True
             if key == Qt.Key_L:
                 cur = self.explorer.node.path() if self.explorer.node is not None else os.path.expanduser("~")
@@ -2994,6 +3171,8 @@ class MainWindow(QMainWindow):
                     if os.path.isdir(p):
                         self.goto_path(p)
                         break
+            elif text == "t":
+                self.goto_path(fileops.trash_files_dir())
             elif text in dests and dests[text]:
                 self.goto_path(dests[text])
             return True
@@ -3120,6 +3299,7 @@ class MainWindow(QMainWindow):
             return
         self._visit_path = node.path()
         self._visit_timer.start()
+        self.update_live_watch()
 
     def _count_visit(self):
         p = getattr(self, "_visit_path", None)
