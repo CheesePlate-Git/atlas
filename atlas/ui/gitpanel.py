@@ -961,7 +961,7 @@ class GitPanel(QWidget):
         if tracked:
             what.append(f"{len(tracked)} file(s) go back to the last commit – their edits are lost for good")
         if new:
-            what.append(f"{len(new)} new file(s) move to the trash")
+            what.append(f"{len(new)} new file(s) go on the discard pile")
         if not self.main.confirm("Discard changes", ".\n".join(what) + ".", "Discard", permanent=bool(tracked)):
             return
         if tracked:
@@ -974,12 +974,7 @@ class GitPanel(QWidget):
             if self._git(gitrepo.discard, [c.path for c in tracked]) is None:
                 return
         if new:
-            from ..core import fileops
-            for c in new:
-                try:
-                    fileops.trash(os.path.join(self.root, c.path))
-                except OSError as e:
-                    self.main.toast(f"Could not trash {c.path}: {e}", "error")
+            self.main.add_to_pile([os.path.join(self.root, c.path) for c in new])
         self.reload()
         self.main.after_external_change([self.root])
 

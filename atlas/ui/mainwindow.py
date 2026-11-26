@@ -2111,6 +2111,7 @@ class MainWindow(QMainWindow):
                 return False
         self.busy_spinner.start()
         target = os.path.basename(dest.rstrip("/")) or dest
+        aside: list[str] = []       # replaced items, renamed "… (replaced)" – they go on the discard pile
 
         def done(created):
             self.busy_spinner.stop()
@@ -2118,6 +2119,8 @@ class MainWindow(QMainWindow):
             if move:
                 dirs += [os.path.dirname(p) for p in paths]
             self.after_external_change(dirs)
+            if aside:
+                self.add_to_pile(aside)
             what = f"{len(created)} item(s)" if len(created) != 1 else os.path.basename(created[0])
             self.toast(f"{what} {'moved' if move else 'copied'} to {target}", "ok")
 
@@ -2127,7 +2130,8 @@ class MainWindow(QMainWindow):
             self.toast("Cancelled – nothing half-copied was left behind" if msg == "cancelled" else f"Error: {msg}",
                        "info" if msg == "cancelled" else "error")
 
-        task = run_task(fileops.transfer, paths, dest, move, policy=policy, on_done=done, on_fail=fail)
+        task = run_task(fileops.transfer, paths, dest, move, policy=policy, displaced=aside, on_done=done,
+                        on_fail=fail)
         n = len(paths)
         self.ops.add(f"{'Moving' if move else 'Copying'} {os.path.basename(paths[0]) if n == 1 else f'{n} items'} "
                      f"to {target}", task, "sort" if move else "copy")
@@ -2142,7 +2146,7 @@ class MainWindow(QMainWindow):
         what = f"“{names[0]}” already exists" if len(names) == 1 else f"{len(names)} items already exist"
         box.setText(f"<b>{what} in {html_escape(os.path.basename(dest.rstrip('/')) or dest)}</b>")
         listing = "\n".join(names[:8]) + (f"\n… and {len(names) - 8} more" if len(names) > 8 else "")
-        box.setInformativeText(f"{listing}\n\nReplace moves the existing ones to the trash.")
+        box.setInformativeText(f"{listing}\n\nReplace renames the existing ones to “… (replaced)” and puts them on the discard pile.")
         keep = box.addButton("&Keep Both", QMessageBox.AcceptRole)
         repl = box.addButton("&Replace", QMessageBox.DestructiveRole)
         skip = box.addButton("&Skip", QMessageBox.RejectRole)

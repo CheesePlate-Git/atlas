@@ -30,7 +30,7 @@ class Suggestion:
     icon: str
     size: int = 0
     items: list = field(default_factory=list)
-    action: str = "pile"          # delete | empty_trash | pile | command | goto
+    action: str = "pile"          # delete | pile | command | goto
     action_label: str = "Add to discard pile"
     risk: str = "safe"            # safe | review
     command: str = ""
@@ -82,8 +82,9 @@ def analyze(tree: Node | None, dup_wasted: int | None = None, progress=None, can
     if tsize > 0:
         files = _children_sizes(os.path.join(trash, "files"), tree)
         out.append(Suggestion(
-            "trash", "Empty the trash", "Files in the trash still take up disk space. "
-            "Emptying it deletes them permanently.", "trash", tsize, files, "empty_trash", "Empty trash", "review"))
+            "trash", "The system trash", "Files other programs moved to the trash still take up disk space. "
+            "Put them on the discard pile to delete them there.", "trash", tsize, files, "pile", "Add to pile",
+            "review"))
 
     # 2) Cache -------------------------------------------------------------
     step("Application cache")

@@ -308,13 +308,6 @@ class CleanupPage(Page):
             self.main.toast(f"Command copied: {s.command}", "ok")
         elif s.action == "goto":
             self.main.switch_view(s.goto)
-        elif s.action == "empty_trash":
-            if self.main.confirm("Empty the trash?", f"{fmt.size(s.size)} will be deleted permanently. "
-                                 "This cannot be undone.", "Delete permanently", permanent=True):
-                from ..core import fileops
-                fileops.empty_trash()
-                self.main.after_external_change([os.path.expanduser("~/.local/share/Trash")])
-                self.main.toast("Trash emptied", "ok")
         elif s.action == "pile":
             self.to_pile()
         elif s.action == "delete":

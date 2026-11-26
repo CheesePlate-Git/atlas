@@ -1,4 +1,4 @@
-"""File operations: trash (with undo), delete, copy/move, open, reveal."""
+"""File operations: delete, copy/move, open, reveal."""
 from __future__ import annotations
 
 import os
@@ -8,23 +8,6 @@ from urllib.parse import quote
 
 from .model import Cancelled
 from .organizer import unique_path
-
-
-def trash(path: str) -> str | None:
-    """Move to the freedesktop trash. Returns the path inside the trash (for undo) or None."""
-    from PySide6.QtCore import QFile
-    f = QFile(path)
-    if f.moveToTrash():
-        where = f.fileName()
-        return where if where != path else ""
-    # fallback: gio
-    try:
-        r = subprocess.run(["gio", "trash", "--", path], capture_output=True, timeout=30)
-        if r.returncode == 0:
-            return ""
-    except (OSError, subprocess.TimeoutExpired):
-        pass
-    return None
 
 
 def delete(path: str) -> bool:
@@ -55,21 +38,6 @@ def empty_dir_contents(path: str) -> int:
     except OSError:
         freed_errors += 1
     return freed_errors
-
-
-def trash_dir() -> str:
-    base = os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share")
-    return os.path.join(base, "Trash")
-
-
-def empty_trash() -> bool:
-    base = trash_dir()
-    ok = True
-    for sub in ("files", "info", "expunged"):
-        p = os.path.join(base, sub)
-        if os.path.isdir(p):
-            ok = empty_dir_contents(p) == 0 and ok
-    return ok
 
 
 def conflicts(sources: list[str], dest_dir: str) -> list[str]:
@@ -157,11 +125,12 @@ def _copy_tree(src, dst, pr: _Progress):
 
 
 def transfer(sources: list[str], dest_dir: str, move: bool, progress=None, cancel=None,
-             policy: str = "keep_both") -> list[str]:
+             policy: str = "keep_both", displaced: list | None = None) -> list[str]:
     """Copy or move sources into dest_dir. Returns the created destination paths.
 
-    policy for names that already exist: "keep_both" (add " (1)"), "replace" (the old one goes to the trash
-    first), "skip". progress gets (bytes done, bytes total, current file name)."""
+    policy for names that already exist: "keep_both" (add " (1)"), "replace" (the old one is renamed to
+    "name (replaced)" and its new path appended to `displaced` – Atlas puts it on the discard pile), "skip".
+    progress gets (bytes done, bytes total, current file name)."""
     created = []
     plan = []
     for src in sources:
@@ -177,8 +146,11 @@ def transfer(sources: list[str], dest_dir: str, move: bool, progress=None, cance
             if policy == "skip":
                 continue
             if policy == "replace":
-                if trash(dst) is None and not delete(dst):
-                    raise OSError(f"cannot replace {name}")
+                stem, ext = os.path.splitext(name) if not os.path.isdir(dst) else (name, "")
+                aside = unique_path(os.path.join(dest_dir, f"{stem} (replaced){ext}"))
+                os.rename(dst, aside)
+                if displaced is not None:
+                    displaced.append(aside)
             else:
                 dst = unique_path(dst)
         plan.append((src, dst))
