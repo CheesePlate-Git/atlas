@@ -1006,7 +1006,7 @@ class VirusPage(Page):
         self.findings.customContextMenuRequested.connect(self._finding_menu)
         self.detail = label("", "Muted", wrap=True)
         self.btn_q = button("Quarantine", "quarantine", shortcut="Q", on_click=self.quarantine_selected)
-        self.btn_del = button("Move to trash", "trash", "danger", "Del", on_click=self.trash_selected)
+        self.btn_del = button("Add to pile", "pile", "danger", "Del", on_click=self.trash_selected)
         self.btn_ign = button("Ignore", "x", shortcut="I", on_click=self.ignore_selected)
         self.find_actions = hbox(self.detail, None, self.btn_ign, self.btn_q, self.btn_del)
 
@@ -1233,10 +1233,11 @@ class VirusPage(Page):
             self.main.toast(f"{len(paths)} file(s) moved to quarantine", "ok", "Show", lambda: self._seg(1))
 
     def trash_selected(self):
+        """Del: the selected findings go on the discard pile (delete them there)."""
         sel = self._selected_findings()
         paths = list({f.path for _, f in sel if os.path.exists(f.path)})
         if paths:
-            self.main.trash_paths(paths)
+            self.main.add_to_pile(paths)
             self._remove_items([it for it, f in sel])
 
     def ignore_selected(self):
@@ -1251,7 +1252,7 @@ class VirusPage(Page):
     def _finding_menu(self, pos):
         m = QMenu(self)
         m.addAction(icons.icon("quarantine"), "Quarantine", self.quarantine_selected)
-        m.addAction(icons.icon("trash"), "Move to trash", self.trash_selected)
+        m.addAction(icons.icon("pile"), "Add to discard pile", self.trash_selected)
         m.addAction(icons.icon("x"), "Ignore", self.ignore_selected)
         m.addSeparator()
         m.addAction(icons.icon("reveal"), "Show in folder", self.main.reveal_selected)
@@ -1330,12 +1331,11 @@ class PilePage(Page):
 
     def __init__(self, main):
         super().__init__(main)
-        self.header = PageHeader("Discard Pile", "Collect everything you want gone here (press X in any view). "
-                                 "Review first, then remove it all at once.", "pile")
-        self.btn_trash = button("Move all to trash", "trash", "primary", "Ctrl+Del", on_click=self.trash_all)
+        self.header = PageHeader("Discard Pile", "Collect everything you want gone here (X or Del in any view). "
+                                 "Review it, then delete it all at once – permanently.", "pile")
         self.btn_delete = button("Delete permanently", "x", "danger", "Shift+Del", on_click=self.delete_all)
         self.btn_clear = button("Clear pile", None, tip="Remove all marks without deleting anything", on_click=self.clear)
-        for b in (self.btn_clear, self.btn_delete, self.btn_trash):
+        for b in (self.btn_clear, self.btn_delete):
             self.header.actions.addWidget(b)
         self.total = label("—", "BigNumber")
         self.total_sub = label("", "Muted")
@@ -1385,7 +1385,7 @@ class PilePage(Page):
         has = bool(nodes)
         self.empty.setVisible(not has)
         self.table.setVisible(has)
-        for b in (self.btn_trash, self.btn_delete, self.btn_clear):
+        for b in (self.btn_delete, self.btn_clear):
             b.setEnabled(has)
 
     def _sel(self, *_):
@@ -1401,15 +1401,6 @@ class PilePage(Page):
     def selected_nodes(self):
         return selected_nodes(self.table)
 
-    def trash_all(self):
-        paths = list(self.main.pile.items)
-        if not paths:
-            return
-        if self.main.confirm(f"Move {len(paths)} items to the trash?",
-                             f"{fmt.size(self.main.pile.total)} will be moved to the trash. You can restore "
-                             "them from there (or right away with Ctrl+Z).", "Move to trash"):
-            self.main.trash_paths(paths)
-
     def delete_all(self):
         paths = list(self.main.pile.items)
         if paths:
@@ -1420,9 +1411,6 @@ class PilePage(Page):
         self.main.toast("Discard pile cleared – nothing was deleted", "info")
 
     def handle_key(self, key, mods, text):
-        if key == Qt.Key_Delete and mods & Qt.ControlModifier:
-            self.trash_all()
-            return True
         if key == Qt.Key_Delete and mods & Qt.ShiftModifier:
             self.delete_all()
             return True

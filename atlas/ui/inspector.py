@@ -134,14 +134,12 @@ class Inspector(QFrame):
         self.b_openwith = ActionButton("Open With …", "app", "Ctrl ↵", on_click=m.open_with_selected)
         self.b_copy = ActionButton("Copy Path", "link", "Y", on_click=m.copy_path)
         self.b_pile = ActionButton("Add to Discard Pile", "pile", "X", on_click=m.toggle_pile)
-        self.b_trash = ActionButton("Move to Trash", "trash", "Del", "actionDanger", m.trash_selected)
         for b in (self.b_quick, self.b_reveal, self.b_zoom):
             lay.addWidget(b)
         lay.addWidget(self.b_open)
         lay.addWidget(self.b_openwith)
         lay.addWidget(self.b_copy)
         lay.addWidget(self.b_pile)
-        lay.addWidget(self.b_trash)
 
         lay.addSpacing(6)
         self.children_lbl = label("LARGEST CHILDREN", "SectionLabel")
@@ -225,7 +223,6 @@ class Inspector(QFrame):
             mv("Access", "Read-only · inside archive")
             mv("Owner", "—")
         self.b_pile.setVisible(not inside)
-        self.b_trash.setVisible(not inside)
 
         # content previews (can be switched off in Settings)
         self.preview.hide()

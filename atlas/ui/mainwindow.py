@@ -472,12 +472,12 @@ class MainWindow(QMainWindow):
         self.open_location(folder, then_select=path)
 
     def extract_replace(self, paths=None):
-        """Ctrl+Shift+E – extract into a folder named after the archive, then move the archive to the trash."""
+        """Ctrl+Shift+E – extract into a folder named after the archive, then put the archive on the discard pile."""
         self.extract_here(paths, replace=True)
 
     def extract_here(self, paths=None, replace=False):
         """Ctrl+E – archives go into a new folder named exactly like the archive (name.zip → name/).
-        replace: afterwards the archive goes to the trash (Undo with Ctrl+Z).
+        replace: afterwards the archive goes on the discard pile.
         Inside an archive: the selected items go next to the archive."""
         paths = paths or self.selected_paths()
         if not paths:
@@ -506,12 +506,12 @@ class MainWindow(QMainWindow):
                         if w is self.ws:
                             self._show_file_in_folder(a)
                         self.workspaces.pop(a, None)
-                self.trash_paths(arcs)
             self.after_external_change([os.path.dirname(a) for a in arcs])
+            if replace:
+                self.pile.add([(a, os.path.getsize(a)) for a in arcs if os.path.exists(a)])
             what = os.path.basename(made[0]) if len(made) == 1 else f"{len(made)} archives"
-            self.toast(f"Extracted to {what}" + (" – archive moved to the trash" if replace else ""), "ok",
-                       "Undo  Ctrl+Z" if replace else "Show",
-                       self.undo if replace else (lambda: self.goto_path(made[0])), ms=5000)
+            self.toast(f"Extracted to {what}" + (" – the archive is on the discard pile" if replace else ""), "ok",
+                       "Show", lambda: self.goto_path(made[0]), ms=5000)
 
         def fail(msg):
             self.busy_spinner.stop()
@@ -1177,29 +1177,6 @@ class MainWindow(QMainWindow):
     def selected_paths(self) -> list[str]:
         return [n.path() for n in self.selected()]
 
-    def restore_from_trash(self, paths):
-        done, errors = [], []
-        for p in paths:
-            try:
-                done.append(fileops.restore_from_trash(p))
-            except OSError as e:
-                errors.append(str(e))
-        self.sync_dirs({fileops.trash_files_dir(), *(os.path.dirname(o) for o in done)})
-        if done:
-            self.toast(f"Restored {os.path.basename(done[0])} to {fmt.home_short(os.path.dirname(done[0]))}"
-                       if len(done) == 1 else f"Restored {len(done)} items", "ok", ms=3000)
-        if errors:
-            self.toast(errors[0], "error", ms=6000)
-
-    def empty_trash(self):
-        if not self.confirm("Empty the trash?", "Everything in the trash will be deleted permanently. "
-                            "This cannot be undone.", "Empty Trash"):
-            return
-        run_task(lambda **_: fileops.empty_trash(),
-                 on_done=lambda _: (self.sync_dirs({fileops.trash_files_dir()}),
-                                    self.toast("Trash emptied", "ok")),
-                 on_fail=lambda m: self.toast(f"Could not empty the trash: {m}", "error"))
-
     def open_typed_path(self, text: str):
         """A path typed into the path bar: go to the folder, or to the file's folder with the file selected."""
         p = os.path.abspath(os.path.expanduser(os.path.expandvars(text.strip().strip("'\""))))
@@ -1657,31 +1634,39 @@ class MainWindow(QMainWindow):
     def _pile_changed(self):
         self.sidebar.set_pile(len(self.pile), self.pile.total)
 
-    def trash_selected(self):
-        paths = self.selected_paths()
-        if paths and self.is_virtual(paths):
+    def pile_selected(self):
+        """Del: put the selection on the discard pile (it only adds – X toggles)."""
+        nodes = self.selected()
+        if not nodes:
+            return
+        if self.is_virtual([n.path() for n in nodes]):
             self._read_only()
             return
-        if paths:
-            self.trash_paths(paths)
+        self.add_to_pile([n.path() for n in nodes])
+        if self.current_view == 0 and len(nodes) == 1:
+            self.move_selection(1)
 
-    def trash_paths(self, paths):
-        moved = []
-        failed = 0
+    def add_to_pile(self, paths):
+        entries = []
         for p in paths:
-            where = fileops.trash(p)
-            if where is None:
-                failed += 1
+            n = self.node_for_path(p)
+            if n is not None:
+                entries.append((p, n.size))
             else:
-                moved.append((p, where))
-        if moved:
-            self.on_paths_removed([p for p, _ in moved])
-            self.undo_stack.append(("trash", moved))
-            self.undo_stack = self.undo_stack[-30:]
-            what = os.path.basename(moved[0][0]) if len(moved) == 1 else f"{len(moved)} items"
-            self.toast(f"{what} moved to trash", "ok", "Undo  Ctrl+Z", self.undo)
-        if failed:
-            self.toast(f"{failed} item(s) could not be moved to the trash", "error")
+                try:
+                    entries.append((p, os.lstat(p).st_size))
+                except OSError:
+                    continue
+        if not entries:
+            return
+        self.pile.add(entries)
+        if self.current_view == 0:
+            self.explorer.model.refresh()
+        if self.inspector.isVisible() and self.inspector.node is not None:
+            self.inspector.set_node(self.inspector.node)
+        what = os.path.basename(entries[0][0]) if len(entries) == 1 else f"{len(entries)} items"
+        self.toast(f"{what} on the discard pile · {len(self.pile)} items, {fmt.size(self.pile.total)}  "
+                   f"(delete them there)", "info", "Show", lambda: self.switch_view(6))
 
     def delete_paths(self, paths, confirm=True):
         if self.is_virtual(paths):
@@ -1778,11 +1763,7 @@ class MainWindow(QMainWindow):
             self.toast("Nothing to undo", "info", ms=1800)
             return
         kind, data = self.undo_stack.pop()
-        if kind == "trash":
-            restored = [orig for orig, where in data if fileops.untrash(where, orig)]
-            self.after_external_change([os.path.dirname(p) for p in restored])
-            self.toast(f"{len(restored)} item(s) restored from trash", "ok")
-        elif kind == "renames":
+        if kind == "renames":
             try:
                 temps = []
                 for i, (new, old) in enumerate(data):
@@ -2749,13 +2730,6 @@ class MainWindow(QMainWindow):
             m.exec(pos)
             return
 
-        # --- in the trash: put it back
-        if all(fileops.in_trash(p) for p in paths):
-            orig = fileops.trash_origin(paths[0])
-            where = fmt.home_short(os.path.dirname(orig)) if orig and not many else "where they were"
-            m.addAction(icons.icon("undo"), f"Restore to {where}", lambda: self.restore_from_trash(paths))
-            m.addSeparator()
-
         # --- open
         default = None if n.is_dir else fileops.default_app_for(paths[0])
         is_arc = not many and not n.is_dir and archives.is_archive(n.name)
@@ -2803,7 +2777,7 @@ class MainWindow(QMainWindow):
             name = archives.stem(os.path.basename(arcs[0])) if len(arcs) == 1 else None
             m.addAction(icons.icon("download"), (f"Extract Here  → “{name}/”" if name else "Extract Here") + "\tCtrl+E",
                         lambda: self.extract_here(arcs))
-            m.addAction(icons.icon("trash", theme.DANGER), "Extract and Replace  (archive → trash)\tCtrl+Shift+E",
+            m.addAction(icons.icon("pile"), "Extract and Replace  (archive → discard pile)\tCtrl+Shift+E",
                         lambda: self.extract_replace(arcs))
         comp = m.addMenu(icons.icon("archive"), "Compress")
         zname = os.path.basename(archives.default_name(paths, ".zip"))
@@ -2838,9 +2812,8 @@ class MainWindow(QMainWindow):
 
         # --- remove
         in_pile = all(self.pile.contains(x) for x in paths)
-        m.addAction(icons.icon("pile"), ("Remove from Discard Pile" if in_pile else "Add to Discard Pile") + "\tX",
+        m.addAction(icons.icon("pile"), ("Remove from Discard Pile" if in_pile else "Add to Discard Pile") + "\tX / Del",
                     self.toggle_pile)
-        m.addAction(icons.icon("trash", theme.DANGER), "Move to Trash\tDel", self.trash_selected)
         m.addAction(icons.icon("trash", theme.DANGER), "Delete Permanently …\tShift+Del",
                     lambda: self.delete_paths(paths))
         m.exec(pos)
@@ -2901,9 +2874,6 @@ class MainWindow(QMainWindow):
             Command("Discard Pile", "pile", lambda: self.switch_view(6), "7", "delete marked"),
             Command("Tools …", "grid", self.sidebar.toggle_tools, "", "tools menu clean duplicates virus popup"),
             Command("Network", "globe", lambda: self.switch_view(7), "8", "smb sftp server share connect"),
-            Command("Trash", "trash", lambda: self.goto_path(fileops.trash_files_dir()), "g t",
-                    "bin deleted restore wastebasket"),
-            Command("Empty Trash …", "trash", self.empty_trash, "", "bin delete permanently wastebasket"),
             Command("Connect to Server …", "link", self.connect_to_server_prompt, "", "smb sftp ssh nas share mount"),
             Command("Add / Remove Folder in Sidebar", "sidebar", self.toggle_sidebar_place, "Ctrl D",
                     "favorite bookmark pin place location"),
@@ -2950,7 +2920,7 @@ class MainWindow(QMainWindow):
                     "batch rename bulk multiple replace numbering"),
             Command("New Folder", "plus", self.new_folder, "Ctrl Shift N"),
             Command("Extract Here", "download", self.extract_here, "Ctrl E", "unzip untar archive unpack ark"),
-            Command("Extract and Replace (archive to trash)", "download", self.extract_replace, "Ctrl Shift E",
+            Command("Extract and Replace (archive to discard pile)", "download", self.extract_replace, "Ctrl Shift E",
                     "unzip untar archive unpack remove"),
             Command("Compress to ZIP", "archive", lambda: self.compress(".zip"), "", "zip archive pack"),
             Command("Compress to tar.gz", "archive", lambda: self.compress(".tar.gz"), "", "tar gzip archive pack"),
@@ -3132,7 +3102,7 @@ class MainWindow(QMainWindow):
                 if paths:
                     self.delete_paths(paths)
             else:
-                self.trash_selected()
+                self.pile_selected()
             return True
         if key == Qt.Key_F2:
             self.rename_selected()
@@ -3171,8 +3141,6 @@ class MainWindow(QMainWindow):
                     if os.path.isdir(p):
                         self.goto_path(p)
                         break
-            elif text == "t":
-                self.goto_path(fileops.trash_files_dir())
             elif text in dests and dests[text]:
                 self.goto_path(dests[text])
             return True

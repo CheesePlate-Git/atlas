@@ -27,21 +27,6 @@ def trash(path: str) -> str | None:
     return None
 
 
-def untrash(trashed: str, original: str) -> bool:
-    if not trashed or not os.path.lexists(trashed) or os.path.lexists(original):
-        return False
-    try:
-        os.makedirs(os.path.dirname(original), exist_ok=True)
-        shutil.move(trashed, original)
-        files_dir = os.path.dirname(trashed)
-        info = os.path.join(os.path.dirname(files_dir), "info", os.path.basename(trashed) + ".trashinfo")
-        if os.path.exists(info):
-            os.remove(info)
-        return True
-    except OSError:
-        return False
-
-
 def delete(path: str) -> bool:
     try:
         if os.path.islink(path) or not os.path.isdir(path):
@@ -75,45 +60,6 @@ def empty_dir_contents(path: str) -> int:
 def trash_dir() -> str:
     base = os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share")
     return os.path.join(base, "Trash")
-
-
-def trash_files_dir() -> str:
-    return os.path.join(trash_dir(), "files")
-
-
-def in_trash(path: str) -> bool:
-    """Directly inside the trash (an item that can be restored)."""
-    return os.path.dirname(os.path.abspath(path)) == trash_files_dir()
-
-
-def trash_origin(path: str) -> str | None:
-    """Where a trashed item came from (from its .trashinfo)."""
-    from urllib.parse import unquote
-    info = os.path.join(trash_dir(), "info", os.path.basename(path) + ".trashinfo")
-    try:
-        with open(info, encoding="utf-8", errors="replace") as fh:
-            for line in fh:
-                if line.startswith("Path="):
-                    return unquote(line[5:].strip())
-    except OSError:
-        return None
-    return None
-
-
-def restore_from_trash(path: str) -> str:
-    """Put a trashed item back where it was. Returns the restored path; raises OSError with the reason."""
-    orig = trash_origin(path)
-    if not orig:
-        raise OSError(f"No record of where {os.path.basename(path)} came from")
-    if os.path.lexists(orig):
-        raise OSError(f"{orig} already exists")
-    os.makedirs(os.path.dirname(orig), exist_ok=True)
-    shutil.move(path, orig)
-    try:
-        os.remove(os.path.join(trash_dir(), "info", os.path.basename(path) + ".trashinfo"))
-    except OSError:
-        pass
-    return orig
 
 
 def empty_trash() -> bool:

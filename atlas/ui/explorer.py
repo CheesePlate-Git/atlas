@@ -284,8 +284,8 @@ class ExplorerPage(QWidget):
         self.arc_text.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         self.arc_extract = button("Extract Here", "download", "primary", "Ctrl E",
                                   on_click=lambda: self.main.extract_here([self.main.ws.path]))
-        self.arc_replace = button("Extract & Replace", "trash", tip="Extract into a folder named like the archive, "
-                                  "then move the archive to the trash (Ctrl+Shift+E)",
+        self.arc_replace = button("Extract & Replace", "pile", tip="Extract into a folder named like the archive, "
+                                  "then put the archive on the discard pile (Ctrl+Shift+E)",
                                   on_click=lambda: self.main.extract_replace([self.main.ws.path]))
         self.arc_sel = button("Extract Selected", "download",
                               on_click=lambda: self.main.extract_here(
@@ -489,7 +489,7 @@ class ExplorerPage(QWidget):
                               f"<span style='color:#a1a1aa'>· {fmt.num(root.nfiles)} files · {fmt.size(root.size)}"
                               f"{ratio} · read-only</span>")
         self.arc_text.setToolTip("Enter opens a file (from a temporary copy) · Ctrl+C then Ctrl+V in a folder, "
-                                 "or drag, copies items out · Ctrl+E extracts · Ctrl+Shift+E extracts and trashes "
+                                 "or drag, copies items out · Ctrl+E extracts · Ctrl+Shift+E extracts and discards "
                                  "the archive · Backspace at the top leaves")
         self.arc_sel.setVisible(self.width() > 980)
         self.arc_replace.setVisible(self.width() > 760)

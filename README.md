@@ -37,7 +37,7 @@ types a path, `.` shows hidden files, `Esc` cancels. It is an `xdg-desktop-porta
 | 4 | Large & Unused | Filter by size, last use and kind |
 | 5 | Sort Downloads | Preview + sort by kind (optionally by month or into ~/Pictures etc.), undo, auto-sort while running |
 | 6 | Virus Scan | Built-in heuristics + EICAR signature; uses ClamAV automatically if installed; quarantine with restore |
-| 7 | Discard Pile | Everything marked with `x` anywhere – review, then trash or delete together |
+| 7 | Discard Pile | Everything marked with `x` or `Del` anywhere – review, then delete it permanently together (or clear the pile) |
 | 8 | Network | Mounted network shares, file servers found on the LAN, connect via `smb://` / `sftp://` (needs `gvfs gvfs-smb` or `sshfs`) |
 
 Keys `1`–`8` switch views; in the sidebar the tools sit in the *Tools* row above the discard pile, which
@@ -54,8 +54,8 @@ copies it; `Enter` goes there (a file: its folder, with the file selected). Righ
 opens, so you can keep going into sub-folders. Within Atlas on the same disk this moves (`Ctrl` copies);
 from other apps Atlas asks.
 
-**Trash** is under Locations (`g t`): right-click an item → *Restore* puts it back where it was;
-Ctrl+K → *Empty Trash*.
+**No trash**: deleting goes through the **Discard Pile** instead. `Del` or `x` puts things on it, nothing is
+gone until you press *Delete permanently* on the pile; *Clear pile* takes everything off it again.
 
 **The sidebar** has three sections; click a heading to fold it (Atlas remembers).
 
@@ -127,7 +127,7 @@ upstream is pushed with `-u`), *Remote* opens the repository in the browser. Key
 folder – list, map, Quick Look, `Enter` opens a file from a temporary copy, drag items out or `Ctrl+C` and
 `Ctrl+V` them into a folder to extract them; `Backspace` at the top leaves. `Ctrl+E` *Extract Here* unpacks into
 a new folder named exactly like the archive (`name.zip` → `name/`); `Ctrl+Shift+E` *Extract and Replace* does
-the same and moves the archive to the trash (`Ctrl+Z` undoes). Right-click → *Compress* packs the selection into
+the same and puts the archive on the discard pile. Right-click → *Compress* packs the selection into
 `.zip` or `.tar.gz`, or *With Ark …* (opens with ZIP preselected: compression method, password; split archives
 and `.7z` need 7-Zip: `sudo pacman -S 7zip`). Space on an archive lists what's inside.
 
@@ -150,7 +150,7 @@ Press `?` in the app for the full list. The essentials:
 - `/` filter, `Space` Quick Look, `Enter`/`o` open, `Ctrl+Enter` open with … (with "always use this app"),
   `e` show in folder, `y` copy path
 - `Ctrl+,` settings (content preview in treemap tiles and details panel, hidden files, layout, default file manager)
-- `x` discard pile, `Del` trash (undo with `Ctrl+Z`), `Shift+Del` delete permanently
+- `x` toggles an item on the discard pile, `Del` puts it there, `Shift+Del` deletes permanently right away
 - `Shift+↑/↓` mark (marks stay after letting go of Shift), `Insert` mark and move on, `Esc` clear marks
 - `Ctrl+G` Git panel (changes, commit, graph, branches, pull/push)
 - `F2` rename, `Ctrl+C/X/V` copy/cut/paste (cut items are greyed out until you paste them, `Esc` cancels the cut), `Ctrl+Shift+N` new folder, `Ctrl+N` new file (type name and extension, `Enter` creates, `Esc` cancels). Right-click → *Create New* also offers starters (text, Markdown, Python/shell script, HTML, JSON) and your `~/Templates`
