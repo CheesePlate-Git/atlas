@@ -5,11 +5,11 @@ import os
 import time
 from html import escape as html_escape
 
-from PySide6.QtCore import QPoint, QEvent, QFileSystemWatcher, QMimeData, QObject, Qt, QTimer, QUrl
+from PySide6.QtCore import QItemSelectionModel, QPoint, QEvent, QFileSystemWatcher, QMimeData, QObject, Qt, QTimer, QUrl
 from PySide6.QtGui import QGuiApplication, QKeyEvent, QKeySequence
 from PySide6.QtWidgets import (QSizePolicy, QAbstractItemView, QAbstractSpinBox, QApplication, QComboBox, QFrame, QHBoxLayout,
                                QLabel, QLineEdit, QMainWindow, QMenu, QMessageBox, QPlainTextEdit, QPushButton,
-                               QStackedWidget, QTextEdit, QVBoxLayout, QWidget)
+                               QStackedWidget, QTextEdit, QVBoxLayout, QWidget, QAbstractSlider)
 
 from ..core import archives, fileops, fmt, model as M, organizer, scancache
 from ..core.model import Node
@@ -117,6 +117,9 @@ def is_text_input(w) -> bool:
         return True
     return False
 
+
+NAV_KEYS = {Qt.Key_Up, Qt.Key_Down, Qt.Key_PageUp, Qt.Key_PageDown, Qt.Key_Home, Qt.Key_End,
+            Qt.Key_Return, Qt.Key_Enter}
 
 WINDOWS: list = []   # every open Atlas window (they all live in one process)
 
@@ -1166,6 +1169,34 @@ class MainWindow(QMainWindow):
 
     def selected_paths(self) -> list[str]:
         return [n.path() for n in self.selected()]
+
+    def key_view(self):
+        """The list the keyboard works on: the active side in dual view, else the current view's list."""
+        if self.current_view == 0 and self.dual_on() and self.active_side == "right":
+            return self.pane.table
+        return self.current_page().main_view()
+
+    def restore_key_focus(self, force=False):
+        """Give the keyboard back to the list, unless you're typing somewhere or another list has it."""
+        fw = QApplication.focusWidget()
+        if not force and fw is not None and fw.window() is self and fw.isVisible() and \
+                (is_text_input(fw) or isinstance(fw, (QAbstractItemView, QAbstractSlider))):
+            return
+        if self.overlay_open() or QApplication.activeModalWidget() is not None:
+            return
+        v = self.key_view()
+        if v is None or not v.isVisible():
+            return
+        v.setFocus(Qt.ActiveWindowFocusReason)
+        m = v.model()
+        if m is not None and m.rowCount() and not v.currentIndex().isValid():
+            v.selectionModel().setCurrentIndex(m.index(0, 0), QItemSelectionModel.ClearAndSelect | QItemSelectionModel.Rows)
+
+    def changeEvent(self, e):
+        super().changeEvent(e)
+        if e.type() == QEvent.ActivationChange and self.isActiveWindow():
+            # coming back to Atlas: focus may be on nothing or on a button that was clicked last
+            QTimer.singleShot(0, self.restore_key_focus)
 
     def move_selection(self, delta):
         v = self.current_page().main_view()
@@ -2936,6 +2967,16 @@ class MainWindow(QMainWindow):
             if NodeTableModel.cut and not (isinstance(fw, FileTable) and fw.marking()):
                 return self.cancel_cut()   # marks are cleared first (by the table), then the cut
             return False
+
+        # --- navigation keys while the focus is stuck elsewhere (a clicked button, or nothing after switching
+        #     back to Atlas): the list gets the focus back and handles the key
+        if key in NAV_KEYS and not typing and not ctrl and not alt and \
+                not isinstance(fw, (QAbstractItemView, QAbstractSlider)):
+            v = self.key_view()
+            if v is not None and v.isVisible():
+                self.restore_key_focus(force=True)
+                QApplication.sendEvent(v, QKeyEvent(QEvent.KeyPress, key, e.modifiers(), e.text()))
+                return True
 
         # --- chords (g …)
         if self.chord == "g":

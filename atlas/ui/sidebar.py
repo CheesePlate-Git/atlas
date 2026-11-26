@@ -450,6 +450,7 @@ class Section(QWidget):
             b.setIcon(icons.icon(ic, theme.TEXT3, 13))
             b.setFixedSize(22, 18)
             b.setCursor(Qt.PointingHandCursor)
+            b.setFocusPolicy(Qt.NoFocus)   # a click must not take the keyboard away from the list
             b.setToolTip(tip)
             b.setIconSize(QSize(13, 13))
             b.setStyleSheet(f"QPushButton {{ border: none; border-radius: 5px; background: transparent; padding: 0;"

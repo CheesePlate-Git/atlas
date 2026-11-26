@@ -38,6 +38,7 @@ class OpRow(QFrame):
         self.cancel.setProperty("variant", "ghost")
         self.cancel.setIcon(icons.icon("x", theme.TEXT2, 13))
         self.cancel.setToolTip("Cancel")
+        self.cancel.setFocusPolicy(Qt.NoFocus)
         self.cancel.setFixedSize(24, 22)
         self.cancel.setFocusPolicy(Qt.NoFocus)
         self.cancel.setCursor(Qt.PointingHandCursor)
