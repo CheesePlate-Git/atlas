@@ -55,7 +55,8 @@ opens, so you can keep going into sub-folders. Within Atlas on the same disk thi
 from other apps Atlas asks.
 
 **No trash**: deleting goes through the **Discard Pile** instead. `Del` or `x` puts things on it, nothing is
-gone until you press *Delete permanently* on the pile; *Clear pile* takes everything off it again.
+gone until you press *Delete permanently* on the pile; *Clear pile* takes everything off it again. While something is on the pile, the Overview header shows a
+*Delete Pile* button with the count and size – it deletes all of it (after asking).
 
 **The sidebar** has three sections; click a heading to fold it (Atlas remembers).
 

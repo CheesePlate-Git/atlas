@@ -171,7 +171,10 @@ class ExplorerPage(QWidget):
         hl.setSpacing(6)
         self.btn_eject = button("Eject", "eject", tip="Unmount this drive", on_click=self._eject)
         self.btn_eject.hide()
-        hl.addLayout(hbox(self.title_lbl, 10, self.btn_eject, None, self.last_scan))
+        # shown while something is on the discard pile: deletes all of it (after asking)
+        self.btn_pile = button("Delete Pile", "x", "danger", on_click=self._delete_pile)
+        self.btn_pile.hide()
+        hl.addLayout(hbox(self.title_lbl, 10, self.btn_eject, None, self.btn_pile, 18, self.last_scan))
         self.stats_box = QWidget()
         self.stats_box.setLayout(hbox(self.st_scanned, 26, self.st_files, 26, self.st_dirs, 26, self.st_warn, spacing=0))
         self.row2 = QBoxLayout(QBoxLayout.LeftToRight)
@@ -190,6 +193,9 @@ class ExplorerPage(QWidget):
         self.row2.addWidget(self.git_lbl)
         self.row2.addWidget(self.stats_box)
         hl.addLayout(self.row2)
+
+        main.pile.changed.connect(self._pile_changed)
+        self._pile_changed()
 
         # treemap -----------------------------------------------------------
         self.treemap = TreemapWidget()
@@ -328,6 +334,22 @@ class ExplorerPage(QWidget):
             hide.add("git")
         for i, c in enumerate(cols):
             self.table.setColumnHidden(i, c in hide)
+
+    # ------------------------------------------------------------ discard pile
+    def _pile_changed(self):
+        pile = self.main.pile
+        n = len(pile)
+        self.btn_pile.setVisible(n > 0)
+        if n:
+            self.btn_pile.setText(f"Delete Pile · {n} · {fmt.size(pile.total)}")
+            self.btn_pile.setToolTip(f"Permanently delete the {n} item{'s' if n != 1 else ''} on the discard pile "
+                                     f"(asks first). Open the pile with 7 to review it.")
+
+    def _delete_pile(self):
+        self.main.pile.prune()          # drop entries that are already gone
+        paths = list(self.main.pile.items)
+        if paths:
+            self.main.delete_paths(paths)
 
     # ------------------------------------------------------------ page api
     def on_show(self):
