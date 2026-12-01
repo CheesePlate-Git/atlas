@@ -765,7 +765,7 @@ class LargeOldPage(Page):
                                 self.table.horizontalHeader().sortIndicatorOrder())
 
     def paths_removed(self, paths):
-        gone = [n for n in self.model.rows if self.model.path_of(n) in paths]
+        gone = [n for n in self.model.all_rows() if self.model.path_of(n) in paths]
         if gone:
             self.model.remove_nodes(gone)
 

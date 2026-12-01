@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import os
 
-from PySide6.QtCore import QAbstractTableModel, QModelIndex, QRectF, QSortFilterProxyModel, Qt, Signal
+from PySide6.QtCore import QAbstractTableModel, QIdentityProxyModel, QModelIndex, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import QAbstractItemView, QHeaderView, QStyle, QStyledItemDelegate, QTableView
 
@@ -74,13 +74,107 @@ class NodeTableModel(QAbstractTableModel):
         self._mono = QFont(theme.FONT)
         self._strike = QFont(theme.FONT)
         self._strike.setStrikeOut(True)
+        # Sorting and filtering happen here, on plain Python lists (one sort with a key function, one substring
+        # test per row). A QSortFilterProxyModel would call back into Python for every comparison – seconds for
+        # a big folder. `rows` is what is shown, in display order; `_all` is everything, unfiltered.
+        self._all: list[Node] = []
+        self._lower: dict[int, str] = {}     # id(node) -> lower-case display name, for the filter
+        self.needle = ""
+        self.sort_col = -1
+        self.sort_order = Qt.AscendingOrder
+        self.hidden_last = False
 
     def set_rows(self, rows, ref_size=None):
         self.beginResetModel()
-        self.rows = list(rows)
+        self._all = list(rows)
+        self._lower = {}
         self._paths = {}
-        self.ref_size = ref_size or max(1, sum(r.size for r in self.rows))
+        self.ref_size = ref_size or max(1, sum(r.size for r in self._all))
+        self.rows = self._arranged()
         self.endResetModel()
+
+    # ------------------------------------------------------------ sort & filter
+    def _sort_key(self, col: str):
+        if col == "name":
+            return lambda n: (0 if n.is_dir else 1, display_name(n).lower())
+        if col in ("size", "share"):
+            return lambda n: n.size
+        if col == "git":
+            order = {"C": 0, "M": 1, "A": 2, "R": 3, "D": 4, "U": 5, "•": 6}
+            return lambda n: order.get(self._git(n), 9)
+        if col == "kind":
+            return lambda n: fmt.kind_label(n.name, n.is_dir).lower()
+        if col == "files":
+            return lambda n: n.nfiles
+        if col == "mtime":
+            return lambda n: n.mtime
+        if col == "used":
+            return lambda n: n.last_used
+        if col == "location":
+            return lambda n: self.path_of(n).lower()
+        return None
+
+    def _lower_name(self, n) -> str:
+        k = id(n)
+        s = self._lower.get(k)
+        if s is None:
+            s = self._lower[k] = display_name(n).lower()
+        return s
+
+    def _arranged(self) -> list:
+        rows = self._all
+        if self.needle:
+            needle = self.needle
+            low = self._lower_name
+            rows = [n for n in rows if needle in low(n)]
+        else:
+            rows = list(rows)
+        key = self._sort_key(self.columns[self.sort_col]) if 0 <= self.sort_col < len(self.columns) else None
+        if key is not None:
+            try:
+                rows.sort(key=key, reverse=self.sort_order == Qt.DescendingOrder)
+            except TypeError:
+                rows.sort(key=lambda n: str(key(n)), reverse=self.sort_order == Qt.DescendingOrder)
+        if self.hidden_last:
+            rows = [n for n in rows if not is_hidden(n)] + [n for n in rows if is_hidden(n)]
+        return rows
+
+    def _relayout(self):
+        """Re-sort/re-filter in place; selection and current item follow their nodes (or go if filtered out)."""
+        self.layoutAboutToBeChanged.emit()
+        old = self.persistentIndexList()
+        old_nodes = [(self.rows[ix.row()] if 0 <= ix.row() < len(self.rows) else None, ix.column()) for ix in old]
+        self.rows = self._arranged()
+        pos = {id(n): r for r, n in enumerate(self.rows)}
+        new = []
+        for n, c in old_nodes:
+            r = pos.get(id(n)) if n is not None else None
+            new.append(self.index(r, c) if r is not None else QModelIndex())
+        self.changePersistentIndexList(old, new)
+        self.layoutChanged.emit()
+
+    def all_rows(self) -> list:
+        return self._all
+
+    def set_filter(self, text: str):
+        text = (text or "").strip().lower()
+        if text == self.needle:
+            return
+        self.needle = text
+        self._relayout()
+
+    def set_hidden_last(self, on: bool):
+        if on != self.hidden_last:
+            self.hidden_last = on
+            self._relayout()
+
+    def sort(self, column, order=Qt.AscendingOrder):
+        self.sort_col = column
+        self.sort_order = order
+        self._relayout()
+
+    def resort(self):
+        self._relayout()
 
     def ref_total(self) -> int:
         if self.ref_node is not None:
@@ -101,8 +195,8 @@ class NodeTableModel(QAbstractTableModel):
 
     def remove_nodes(self, nodes):
         ids = {id(n) for n in nodes}
-        keep = [r for r in self.rows if id(r) not in ids]
-        if len(keep) != len(self.rows):
+        keep = [r for r in self._all if id(r) not in ids]
+        if len(keep) != len(self._all):
             self.set_rows(keep, self.ref_size)
 
     def rowCount(self, parent=QModelIndex()):
@@ -229,31 +323,50 @@ def is_hidden(n: Node) -> bool:
     return n.parent is not None and n.name.startswith(".")
 
 
-class NodeProxy(QSortFilterProxyModel):
+class NodeProxy(QIdentityProxyModel):
+    """Thin pass-through kept for its API: sorting and filtering are done by the NodeTableModel itself."""
+
     def __init__(self):
         super().__init__()
-        self.setSortRole(SORT_ROLE)
-        self.setFilterCaseSensitivity(Qt.CaseInsensitive)
-        self.setFilterKeyColumn(0)
-        self.hidden_last = False   # dot files and folders below everything else, whatever the sort
+        self._hidden_last = False
+
+    def setSourceModel(self, model):
+        super().setSourceModel(model)
+        if model is not None:
+            model.hidden_last = self._hidden_last
+
+    @property
+    def hidden_last(self) -> bool:
+        return self._hidden_last
+
+    @hidden_last.setter
+    def hidden_last(self, on: bool):
+        self._hidden_last = bool(on)
+        m = self.sourceModel()
+        if m is not None:
+            m.set_hidden_last(self._hidden_last)
 
     def set_hidden_last(self, on: bool):
-        if on != self.hidden_last:
-            self.hidden_last = on
-            self.invalidate()
+        self.hidden_last = on
 
-    def lessThan(self, a, b):
-        if self.hidden_last:
-            ha, hb = is_hidden(a.data(NODE_ROLE)), is_hidden(b.data(NODE_ROLE))
-            if ha != hb:
-                # Qt flips the result for descending order, so flip it here too to stay at the bottom
-                return hb if self.sortOrder() == Qt.AscendingOrder else ha
-        va = a.data(SORT_ROLE)
-        vb = b.data(SORT_ROLE)
-        try:
-            return va < vb
-        except TypeError:
-            return str(va) < str(vb)
+    def setFilterFixedString(self, text: str):
+        self.sourceModel().set_filter(text)
+
+    def filter_text(self) -> str:
+        return self.sourceModel().needle
+
+    def sort(self, column, order=Qt.AscendingOrder):
+        self.sourceModel().sort(column, order)
+
+    def sortColumn(self) -> int:
+        return self.sourceModel().sort_col
+
+    def sortOrder(self):
+        return self.sourceModel().sort_order
+
+    def invalidate(self):
+        """Re-sort after the data changed (sizes grew during a scan …)."""
+        self.sourceModel().resort()
 
 
 class ShareDelegate(QStyledItemDelegate):
@@ -349,7 +462,7 @@ def remember_sort(table: QTableView, settings, key: str, default_col: str = "siz
 
     The column is stored by name, so it survives column changes. Set `table.sort_auto = True` around
     programmatic sorts that should not be remembered."""
-    src = table.model().sourceModel() if isinstance(table.model(), QSortFilterProxyModel) else table.model()
+    src = table.model().sourceModel() if hasattr(table.model(), "sourceModel") else table.model()
     cols = src.columns
     name = settings.value(f"sort/{key}/col", default_col)
     if name not in cols:

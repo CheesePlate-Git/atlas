@@ -412,7 +412,7 @@ class ExplorerPage(QWidget):
             return
         self.update_stats()
         rows = [c for c in node.children if self.show_hidden or not c.name.startswith(".")]
-        if len(rows) != len(self.model.rows):
+        if len(rows) != len(self.model.all_rows()):
             sel = selected_nodes(self.table)
             self._suppress = True
             self.model.set_rows(rows, ref_size=max(1, node.size))
@@ -715,14 +715,17 @@ class ExplorerPage(QWidget):
 
     def _apply_filter(self, text):
         self.proxy.setFilterFixedString(text)
-        self._update_count()
+        self.table.scrollToTop()
         if self.proxy.rowCount():
             self.table.setCurrentIndex(self.proxy.index(0, 0))
+        self._update_count()
 
     def _update_count(self):
-        n = self.proxy.rowCount()
-        sel = len(self.table.selectionModel().selectedRows()) if self.table.selectionModel() else 0
-        total = sum(self.proxy.index(r, 0).data(NODE_ROLE).size for r in range(n)) if n < 5000 else 0
+        rows = self.model.rows
+        n = len(rows)
+        sm = self.table.selectionModel()
+        sel = len(sm.selectedRows()) if sm is not None and sm.hasSelection() else 0
+        total = sum(r.size for r in rows)
         txt = f"{fmt.num(n)} items · {fmt.size(total)}"
         self.sel_bar.refresh(selected_nodes(self.table) if sel > 1 else None)
         self.count_lbl.setText(txt)
