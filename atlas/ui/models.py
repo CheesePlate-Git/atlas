@@ -83,6 +83,8 @@ class NodeTableModel(QAbstractTableModel):
         self.sort_col = -1
         self.sort_order = Qt.AscendingOrder
         self.hidden_last = False
+        self.deep: list[Node] = []           # filter matches further down (shown after the direct ones)
+        self._deep_ids: set[int] = set()
 
     def set_rows(self, rows, ref_size=None):
         self.beginResetModel()
@@ -137,7 +139,27 @@ class NodeTableModel(QAbstractTableModel):
                 rows.sort(key=lambda n: str(key(n)), reverse=self.sort_order == Qt.DescendingOrder)
         if self.hidden_last:
             rows = [n for n in rows if not is_hidden(n)] + [n for n in rows if is_hidden(n)]
+        if self.needle and self.deep:
+            shown = {id(n) for n in rows}
+            rows += [n for n in self.deep if id(n) not in shown]
         return rows
+
+    def set_deep(self, nodes):
+        """Matches in subfolders, listed below the matches in the folder itself (by relative path)."""
+        nodes = list(nodes)
+        if [id(n) for n in nodes] == [id(n) for n in self.deep]:
+            return
+        self.deep = nodes
+        self._deep_ids = {id(n) for n in nodes}
+        self._relayout()
+
+    def is_deep(self, n) -> bool:
+        return id(n) in self._deep_ids
+
+    def _deep_label(self, n) -> str:
+        base = self.ref_node.path() if self.ref_node is not None else ""
+        p = self.path_of(n)
+        return p[len(base):].lstrip(os.sep) if base and p.startswith(base) else p
 
     def _relayout(self):
         """Re-sort/re-filter in place; selection and current item follow their nodes (or go if filtered out)."""
@@ -227,7 +249,7 @@ class NodeTableModel(QAbstractTableModel):
             return bool(self.cut) and self.path_of(n) in self.cut
         if role == Qt.DisplayRole:
             if col == "name":
-                return display_name(n)
+                return self._deep_label(n) if self._deep_ids and id(n) in self._deep_ids else display_name(n)
             if col == "size":
                 return fmt.size(n.size)
             if col == "share":
@@ -277,7 +299,7 @@ class NodeTableModel(QAbstractTableModel):
                 return QColor("#ff8a82")
             if col == "git":
                 return QColor(GIT_COLORS.get(self._git(n), theme.TEXT3))
-            if col != "name":
+            if col != "name" or (self._deep_ids and id(n) in self._deep_ids):
                 return QColor(theme.TEXT2)
             if n.denied or (n.parent is not None and n.name.startswith(".")):
                 return QColor(theme.TEXT2)

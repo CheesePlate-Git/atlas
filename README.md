@@ -148,7 +148,7 @@ Press `?` in the app for the full list. The essentials:
 
 - `j`/`k` move, `l`/Enter open, `h`/Backspace up, `Alt+←/→` back/forward
 - `Ctrl+K` command palette & file search across the whole scan, `Ctrl+L` type a path
-- `/` filter, `Space` Quick Look, `Enter`/`o` open, `Ctrl+Enter` open with … (with "always use this app"),
+- `/` filter (from two letters on it also lists matches in all subfolders below, by their relative path), `Space` Quick Look, `Enter`/`o` open, `Ctrl+Enter` open with … (with "always use this app"),
   `e` show in folder, `y` copy path
 - `Ctrl+,` settings (content preview in treemap tiles and details panel, hidden files, layout, default file manager)
 - `x` toggles an item on the discard pile, `Del` puts it there, `Shift+Del` deletes permanently right away

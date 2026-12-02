@@ -4,7 +4,7 @@ from __future__ import annotations
 import html
 import os
 
-from PySide6.QtCore import QItemSelectionModel, QSize, Qt
+from PySide6.QtCore import QItemSelectionModel, QSize, Qt, QTimer
 from PySide6.QtGui import QResizeEvent
 from PySide6.QtWidgets import (QBoxLayout, QSizePolicy, QHBoxLayout, QLabel, QMessageBox, QPushButton, QSplitter, QVBoxLayout, QWidget,
                                QFrame, QLineEdit)
@@ -220,6 +220,7 @@ class ExplorerPage(QWidget):
 
         self.filter = FilterEdit("Filter current contents   /", self.table)
         self.filter.textChanged.connect(self._apply_filter)
+        self._deep_timer = QTimer(self, singleShot=True, interval=150, timeout=self._deep_matches)
         self.filter.setMinimumWidth(110)
         self.filter.setMaximumWidth(260)
         self.filter.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
@@ -458,6 +459,8 @@ class ExplorerPage(QWidget):
                 self.filter.setText(ftxt)
                 self.filter.blockSignals(False)
                 self.proxy.setFilterFixedString(ftxt)
+                self.model.set_deep([])
+                self._deep_timer.start()
             sm = self.table.selectionModel()
             sm.clearSelection()
             for n in sel:
@@ -563,6 +566,7 @@ class ExplorerPage(QWidget):
             self.filter.clear()
             self.filter.blockSignals(False)
             self.proxy.setFilterFixedString("")
+            self.model.set_deep([])
         rows = [c for c in node.children if self.show_hidden or not c.name.startswith(".")]
         self.model.set_rows(rows, ref_size=max(1, node.size))
         self.model.ref_node = node
@@ -715,8 +719,30 @@ class ExplorerPage(QWidget):
 
     def _apply_filter(self, text):
         self.proxy.setFilterFixedString(text)
+        self.model.set_deep([])
+        if len(text.strip()) >= 2:
+            self._deep_timer.start()      # matches in subfolders come a moment later, so typing stays instant
         self.table.scrollToTop()
         if self.proxy.rowCount():
+            self.table.setCurrentIndex(self.proxy.index(0, 0))
+        self._update_count()
+
+    DEEP_LIMIT = 300
+
+    def _deep_matches(self):
+        """Fill in filter matches from all subfolders of the shown folder (from the search index)."""
+        text = self.filter.text().strip()
+        idx = self.main.search_index
+        node = self.node
+        if len(text) < 2 or idx is None or node is None or node.root() is not idx.root:
+            return
+        base = node.path().rstrip(os.sep) + os.sep
+        hits = [n for n in idx.search(text, limit=4000, scan_cap=20000)
+                if n.parent is not node and n.path().startswith(base)
+                and (self.show_hidden or "/." not in n.path()[len(base) - 1:])]
+        cur = self.table.currentIndex()
+        self.model.set_deep(hits[:self.DEEP_LIMIT])
+        if not cur.isValid() and self.proxy.rowCount():
             self.table.setCurrentIndex(self.proxy.index(0, 0))
         self._update_count()
 
