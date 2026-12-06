@@ -7,7 +7,7 @@ from __future__ import annotations
 import fnmatch
 import os
 
-from PySide6.QtCore import QAbstractTableModel, QItemSelectionModel, QModelIndex, QSortFilterProxyModel, Qt, Signal
+from PySide6.QtCore import QAbstractTableModel, QIdentityProxyModel, QItemSelectionModel, QModelIndex, Qt, Signal
 from PySide6.QtGui import QColor, QGuiApplication, QKeySequence, QShortcut
 from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QHeaderView, QLineEdit, QListWidgetItem, QMessageBox,
                                QPushButton, QTableView, QVBoxLayout, QWidget)
@@ -18,21 +18,61 @@ from .sidebar import ROLE_ICON, ROLE_PATH, ROLE_SUB, SideList, places
 from .state import history, settings
 from .widgets import hbox, icon_button, label
 
-SORT = Qt.UserRole
 PATH = Qt.UserRole + 1
 
 
 class Entries(QAbstractTableModel):
+    """The folder's entries. Sorting and filtering happen here on plain lists (one sort with a key function), not in
+    a QSortFilterProxyModel that would call back into Python for every comparison."""
     COLS = ("Name", "Size", "Modified")
 
     def __init__(self):
         super().__init__()
-        self.rows: list[tuple] = []     # (name, is_dir, size, mtime, path)
+        self.rows: list[tuple] = []     # shown, in order: (name, is_dir, size, mtime, path)
+        self._all: list[tuple] = []
+        self.needle = ""
+        self.sort_col = 0
+        self.sort_order = Qt.AscendingOrder
 
     def load(self, rows):
         self.beginResetModel()
-        self.rows = rows
+        self._all = list(rows)
+        self.rows = self._arranged()
         self.endResetModel()
+
+    def _arranged(self):
+        rows = self._all
+        if self.needle:
+            n = self.needle
+            rows = [r for r in rows if n in r[0].lower()]
+        c = self.sort_col
+        key = (lambda r: r[0].lower()) if c == 0 else (lambda r: r[2]) if c == 1 else (lambda r: r[3])
+        rows = sorted(rows, key=key, reverse=self.sort_order == Qt.DescendingOrder)
+        return [r for r in rows if r[1]] + [r for r in rows if not r[1]]   # folders first, whichever way
+
+    def _relayout(self):
+        """Re-sort/re-filter; selection and current row follow their entries (or go when filtered out)."""
+        self.layoutAboutToBeChanged.emit()
+        old = self.persistentIndexList()
+        keys = [(self.rows[ix.row()][4] if 0 <= ix.row() < len(self.rows) else None, ix.column()) for ix in old]
+        self.rows = self._arranged()
+        pos = {r[4]: i for i, r in enumerate(self.rows)}
+        new = [self.index(pos[p], c) if p in pos else QModelIndex() for p, c in keys]
+        self.changePersistentIndexList(old, new)
+        self.layoutChanged.emit()
+
+    def set_filter(self, text: str):
+        text = (text or "").strip().lower()
+        if text != self.needle:
+            self.needle = text
+            self._relayout()
+
+    def sort(self, column, order=Qt.AscendingOrder):
+        self.sort_col, self.sort_order = column, order
+        self._relayout()
+
+    def row_of(self, name: str) -> int:
+        return next((i for i, r in enumerate(self.rows) if r[0] == name), -1)
 
     def rowCount(self, parent=QModelIndex()):
         return 0 if parent.isValid() else len(self.rows)
@@ -57,9 +97,6 @@ class Entries(QAbstractTableModel):
         if role == Qt.ForegroundRole:
             if c or name.startswith("."):
                 return QColor(theme.TEXT2)
-        if role == SORT:
-            key = name.lower() if c == 0 else size if c == 1 else mtime
-            return (0 if is_dir else 1, key)
         if role == PATH:
             return path
         if role == Qt.UserRole + 2:
@@ -67,18 +104,14 @@ class Entries(QAbstractTableModel):
         return None
 
 
-class Proxy(QSortFilterProxyModel):
-    def __init__(self):
-        super().__init__()
-        self.setSortRole(SORT)
-        self.setFilterCaseSensitivity(Qt.CaseInsensitive)
-        self.setFilterKeyColumn(0)
+class Proxy(QIdentityProxyModel):
+    """Pass-through kept for its API; Entries sorts and filters itself."""
 
-    def lessThan(self, a, b):
-        va, vb = a.data(SORT), b.data(SORT)
-        if va[0] != vb[0]:   # folders first, whichever way it's sorted
-            return va[0] < vb[0] if self.sortOrder() == Qt.AscendingOrder else va[0] > vb[0]
-        return va < vb
+    def setFilterFixedString(self, text: str):
+        self.sourceModel().set_filter(text)
+
+    def sort(self, column, order=Qt.AscendingOrder):
+        self.sourceModel().sort(column, order)
 
 
 class Picker(QWidget):
@@ -324,8 +357,8 @@ class Picker(QWidget):
         self.table.clearSelection()
         target = None
         if select:
-            target = next((self.proxy.index(r, 0) for r in range(self.proxy.rowCount())
-                           if self.proxy.index(r, 0).data(Qt.DisplayRole) == select), None)
+            r = self.model.row_of(select)
+            target = self.proxy.index(r, 0) if r >= 0 else None
         if target is not None:
             self.table.setCurrentIndex(target)
             self.table.scrollTo(target)
