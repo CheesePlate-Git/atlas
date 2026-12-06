@@ -80,6 +80,7 @@ class NodeTableModel(QAbstractTableModel):
         self._all: list[Node] = []
         self._lower: dict[int, str] = {}     # id(node) -> lower-case display name, for the filter
         self.needle = ""
+        self.query = None                    # core.query.Query for the filter text, None when not filtering
         self.sort_col = -1
         self.sort_order = Qt.AscendingOrder
         self.hidden_last = False
@@ -125,10 +126,10 @@ class NodeTableModel(QAbstractTableModel):
 
     def _arranged(self) -> list:
         rows = self._all
-        if self.needle:
-            needle = self.needle
+        if self.query is not None:
+            match = self.query.match
             low = self._lower_name
-            rows = [n for n in rows if needle in low(n)]
+            rows = [n for n in rows if match(n, low(n))]
         else:
             rows = list(rows)
         key = self._sort_key(self.columns[self.sort_col]) if 0 <= self.sort_col < len(self.columns) else None
@@ -182,7 +183,10 @@ class NodeTableModel(QAbstractTableModel):
         text = (text or "").strip().lower()
         if text == self.needle:
             return
+        from ..core import query
         self.needle = text
+        q = query.parse(text) if text else None
+        self.query = None if q is None or q.empty else q
         self._relayout()
 
     def set_hidden_last(self, on: bool):

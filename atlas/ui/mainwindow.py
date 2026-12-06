@@ -22,14 +22,15 @@ from .explorer import ExplorerPage
 from .filetable import FileTable
 from .models import NodeTableModel
 from .inspector import Inspector
-from .pages import CleanupPage, DuplicatesPage, LargeOldPage, NetworkPage, OrganizerPage, PilePage, VirusPage
+from .pages import (CleanupPage, DuplicatesPage, LargeOldPage, NetworkPage, OrganizerPage, PilePage, ShelfPage,
+                    VirusPage)
 from .sidebar import Sidebar
 from .tabs import Tab, TabStrip
-from .state import history, settings, shared_pile
+from .state import history, settings, shared_pile, shared_shelf
 from .widgets import Toast, button, icon_button, label, run_task, Spinner
 
 VIEW_NAMES = ["Overview", "Clean Up", "Duplicates", "Large & Unused", "Sort Downloads", "Virus Scan", "Discard Pile",
-              "Network"]
+              "Network", "Shelf"]
 
 
 class Workspace:
@@ -143,6 +144,8 @@ class MainWindow(QMainWindow):
         WINDOWS.append(self)
         self.settings = settings()
         self.pile = shared_pile()
+        self.shelf = shared_shelf()
+        self.editors: list = []     # open built-in viewer/editor windows (F4)
         self.workspaces: dict[str, Workspace] = {}
         self.session_refreshed: set[str] = set()   # locations rescanned since Atlas started
         self.ws: Workspace | None = None
@@ -183,9 +186,9 @@ class MainWindow(QMainWindow):
 
         self.explorer = ExplorerPage(self)
         self.pages = [self.explorer, CleanupPage(self), DuplicatesPage(self), LargeOldPage(self),
-                      OrganizerPage(self), VirusPage(self), PilePage(self), NetworkPage(self)]
+                      OrganizerPage(self), VirusPage(self), PilePage(self), NetworkPage(self), ShelfPage(self)]
         (self.cleanup_page, self.dup_page, self.large_page, self.org_page, self.virus_page, self.pile_page,
-         self.network_page) = self.pages[1:]
+         self.network_page, self.shelf_page) = self.pages[1:]
         self.stack = QStackedWidget()
         for p in self.pages:
             self.stack.addWidget(p)
@@ -316,6 +319,8 @@ class MainWindow(QMainWindow):
 
         self.pile.changed.connect(self._pile_changed)
         self._pile_changed()
+        self.shelf.changed.connect(self._shelf_changed)
+        self._shelf_changed()
 
         self.router = KeyRouter(self)
         QApplication.instance().installEventFilter(self.router)
@@ -509,6 +514,9 @@ class MainWindow(QMainWindow):
             self.after_external_change([os.path.dirname(a) for a in arcs])
             if replace:
                 self.pile.add([(a, os.path.getsize(a)) for a in arcs if os.path.exists(a)])
+            self.record("extract", list(made), "Extract " + (os.path.basename(arcs[0]) if len(arcs) == 1
+                                                             else f"{len(arcs)} archives"),
+                        archives=list(arcs) if replace else [])
             what = os.path.basename(made[0]) if len(made) == 1 else f"{len(made)} archives"
             self.toast(f"Extracted to {what}" + (" – the archive is on the discard pile" if replace else ""), "ok",
                        "Show", lambda: self.goto_path(made[0]), ms=5000)
@@ -1620,7 +1628,13 @@ class MainWindow(QMainWindow):
         if self.is_virtual([n.path() for n in nodes]):
             self._read_only()
             return
-        added = self.pile.toggle([(n.path(), n.size) for n in nodes])
+        entries = [(n.path(), n.size) for n in nodes]
+        added = self.pile.toggle(entries)
+        what_ = nodes[0].name if len(nodes) == 1 else f"{len(nodes)} items"
+        if added:
+            self.record("pile_add", [p for p, _s in entries], f"Put {what_} on the discard pile")
+        else:
+            self.record("pile_remove", entries, f"Take {what_} off the discard pile")
         if self.current_view == 0:
             self.explorer.model.refresh()
             if len(nodes) == 1 and added:
@@ -1659,7 +1673,11 @@ class MainWindow(QMainWindow):
                     continue
         if not entries:
             return
+        new = [(p, sz) for p, sz in entries if not self.pile.contains(p)]
         self.pile.add(entries)
+        if new:
+            self.record("pile_add", [p for p, _s in new], "Put " + (os.path.basename(new[0][0]) if len(new) == 1
+                                                                  else f"{len(new)} items") + " on the discard pile")
         if self.current_view == 0:
             self.explorer.model.refresh()
         if self.inspector.isVisible() and self.inspector.node is not None:
@@ -1758,32 +1776,126 @@ class MainWindow(QMainWindow):
         if cur_path is not None and (cur is n or (cur is not None and any(a is n for a in cur.ancestors()))):
             self.explorer.node = self.tree.find(cur_path) or parent
 
+    # ------------------------------------------------------------ undo
+    UNDO_KEEP = 60
+
+    def record(self, kind: str, data, label: str, **extra):
+        """Remember an operation so it can be undone (Ctrl+Z: the last one; U: pick from the list)."""
+        import time as _time
+        self.undo_stack.append({"kind": kind, "data": data, "label": label, "time": _time.time(), **extra})
+        del self.undo_stack[:-self.UNDO_KEEP]
+
     def undo(self):
         if not self.undo_stack:
             self.toast("Nothing to undo", "info", ms=1800)
             return
-        kind, data = self.undo_stack.pop()
+        self.undo_entry(len(self.undo_stack) - 1)
+
+    def undo_entry(self, i: int):
+        """Undo one recorded operation (not necessarily the last). Nothing is ever deleted permanently: copies
+        and new files go on the discard pile."""
+        e = self.undo_stack.pop(i)
+        kind, data = e["kind"], e["data"]
         if kind == "renames":
             try:
                 temps = []
-                for i, (new, old) in enumerate(data):
-                    tmp = os.path.join(os.path.dirname(new), f".atlas-undo-{os.getpid()}-{i}")
+                for k, (new, old) in enumerate(data):
+                    tmp = os.path.join(os.path.dirname(new), f".atlas-undo-{os.getpid()}-{k}")
                     os.rename(new, tmp)
                     temps.append((tmp, old))
                 for tmp, old in temps:
                     os.rename(tmp, old)
-                self.toast(f"{len(data)} rename(s) undone", "ok")
-            except OSError as e:
-                self.toast(str(e), "error")
+                for new, old in data:
+                    self.shelf.replace(new, old)
+                self.toast(f"Undone: {e['label']}", "ok")
+            except OSError as err:
+                self.toast(str(err), "error")
             self.after_external_change(list({os.path.dirname(o) for _, o in data}))
-        elif kind == "rename":
-            new, old = data
-            try:
-                os.rename(new, old)
-                self.after_external_change([os.path.dirname(old)])
-                self.toast("Rename undone", "ok")
-            except OSError as e:
-                self.toast(str(e), "error")
+        elif kind == "move":
+            self._undo_move(e)
+        elif kind in ("copy", "new", "extract"):
+            there = [p for p in data if os.path.lexists(p)]
+            empty_new = [p for p in there if kind == "new" and self._is_empty(p)]
+            for p in empty_new:
+                try:
+                    os.rmdir(p) if os.path.isdir(p) else os.remove(p)
+                except OSError:
+                    pass
+            rest = [p for p in there if os.path.lexists(p)]
+            if rest:
+                self.pile.add([(p, (self.node_for_path(p).size if self.node_for_path(p) else 0)) for p in rest])
+            if kind == "extract" and e.get("archives"):
+                self.pile.remove([a for a in e["archives"] if self.pile.contains(a)])
+            self.after_external_change(list({os.path.dirname(p) for p in data}))
+            self.toast(f"Undone: {e['label']}" + (f" – {len(rest)} item(s) put on the discard pile" if rest else ""),
+                       "ok", "Show pile" if rest else None, (lambda: self.switch_view(6)) if rest else None)
+        elif kind == "pile_add":
+            self.pile.remove([p for p in data if self.pile.contains(p)])
+            self._refresh_marks()
+            self.toast(f"Undone: {e['label']}", "ok", ms=2200)
+        elif kind == "pile_remove":
+            self.pile.add([(p, s) for p, s in data if os.path.lexists(p)])
+            self._refresh_marks()
+            self.toast(f"Undone: {e['label']}", "ok", ms=2200)
+        elif kind == "shelf_add":
+            self.shelf.remove(data)
+            self.toast(f"Undone: {e['label']}", "ok", ms=2200)
+        elif kind == "shelf_remove":
+            self.shelf.add([p for p in data if os.path.lexists(p)])
+            self.toast(f"Undone: {e['label']}", "ok", ms=2200)
+
+    @staticmethod
+    def _is_empty(p):
+        try:
+            return (os.path.isdir(p) and not os.listdir(p)) or (os.path.isfile(p) and os.path.getsize(p) == 0)
+        except OSError:
+            return False
+
+    def _refresh_marks(self):
+        if self.current_view == 0:
+            self.explorer.model.refresh()
+        self.pane.model.refresh() if hasattr(self, "pane") else None
+
+    def _undo_move(self, e):
+        """Move things back where they came from (in the background; across drives it copies)."""
+        pairs = [(src, dst) for src, dst in e["data"] if os.path.lexists(dst)]
+        if not pairs:
+            self.toast("Nothing to move back – the items are gone", "info")
+            return
+        blocked = [src for src, _dst in pairs if os.path.lexists(src)]
+        if blocked:
+            self.toast(f"Can't move back: {os.path.basename(blocked[0])} exists again at the old place", "error")
+            self.undo_stack.append(e)
+            return
+        moved = []
+
+        def work(progress=None, cancel=None):
+            from ..core import fileops as fo
+            for src, dst in pairs:
+                if cancel is not None and cancel.is_set():
+                    break
+                fo.transfer([dst], os.path.dirname(src), True, cancel=cancel)
+                cur = os.path.join(os.path.dirname(src), os.path.basename(dst))
+                if cur != src and os.path.lexists(cur):
+                    os.rename(cur, src)
+                moved.append((dst, src))
+            return moved
+
+        def done(_res):
+            for old, new in moved:
+                self.shelf.replace(old, new)
+            self.after_external_change(list({os.path.dirname(p) for pr in pairs for p in pr}))
+            self.toast(f"Undone: {e['label']}", "ok")
+
+        def fail(msg):
+            self.after_external_change(list({os.path.dirname(p) for pr in pairs for p in pr}))
+            self.toast(f"Undo failed: {msg}", "error")
+        task = run_task(work, on_done=done, on_fail=fail)
+        self.ops.add(f"Moving back {len(pairs)} item(s)", task, "undo", determinate=False)
+
+    def show_undo_history(self):
+        from .dialogs import UndoHistory
+        UndoHistory(self).exec()
 
     def rename_node(self, node: Node, new_name: str):
         old = node.path()
@@ -1816,9 +1928,14 @@ class MainWindow(QMainWindow):
         self.explorer.treemap.invalidate()
         if creating:
             self._pending_new = None
+            for e in reversed(self.undo_stack):
+                if e["kind"] == "new" and e["data"] == [old]:
+                    e["data"], e["label"] = [new], f"New file “{new_name}”"
+                    break
             self.toast(f"Created “{new_name}”", "ok", ms=2200)
             return
-        self.undo_stack.append(("rename", (new, old)))
+        self.shelf.replace(old, new)
+        self.record("renames", [(new, old)], f"Rename “{os.path.basename(old)}” → “{new_name}”")
         self.toast(f"Renamed to “{new_name}”", "ok", "Undo  Ctrl+Z", self.undo, ms=3000)
 
     def rename_selected(self):
@@ -1849,9 +1966,9 @@ class MainWindow(QMainWindow):
         """After a batch rename: refresh, keep the renamed items selected, offer undo."""
         if not done:
             return
-        self.undo_stack.append(("renames", done))
-        self.undo_stack = self.undo_stack[-30:]
+        self.record("renames", done, f"Rename {len(done)} items")
         for new, old in done:
+            self.shelf.replace(old, new)
             if self.pile.contains(old):
                 size = self.pile.items[old]
                 self.pile.remove([old])
@@ -1903,6 +2020,7 @@ class MainWindow(QMainWindow):
             self._pending_new = (n, path)
 
     def _created(self, parent, path, select_all=False):
+        self.record("new", [path], f"New {'folder' if os.path.isdir(path) else 'file'} “{os.path.basename(path)}”")
         n = M.stat_node(path, parent)
         if n.is_dir:
             n.size = 0
@@ -2112,9 +2230,18 @@ class MainWindow(QMainWindow):
         self.busy_spinner.start()
         target = os.path.basename(dest.rstrip("/")) or dest
         aside: list[str] = []       # replaced items, renamed "… (replaced)" – they go on the discard pile
+        pairs: list = []            # (source, destination) of everything done – for undo
 
         def done(created):
             self.busy_spinner.stop()
+            if pairs:
+                what_ = os.path.basename(pairs[0][1]) if len(pairs) == 1 else f"{len(pairs)} items"
+                if move:
+                    self.record("move", list(pairs), f"Move {what_} to {target}")
+                    for src, dst in pairs:
+                        self.shelf.replace(src, dst)
+                else:
+                    self.record("copy", [d for _s, d in pairs], f"Copy {what_} to {target}")
             dirs = [dest]
             if move:
                 dirs += [os.path.dirname(p) for p in paths]
@@ -2130,8 +2257,8 @@ class MainWindow(QMainWindow):
             self.toast("Cancelled – nothing half-copied was left behind" if msg == "cancelled" else f"Error: {msg}",
                        "info" if msg == "cancelled" else "error")
 
-        task = run_task(fileops.transfer, paths, dest, move, policy=policy, displaced=aside, on_done=done,
-                        on_fail=fail)
+        task = run_task(fileops.transfer, paths, dest, move, policy=policy, displaced=aside, pairs=pairs,
+                        on_done=done, on_fail=fail)
         n = len(paths)
         self.ops.add(f"{'Moving' if move else 'Copying'} {os.path.basename(paths[0]) if n == 1 else f'{n} items'} "
                      f"to {target}", task, "sort" if move else "copy")
@@ -2767,12 +2894,21 @@ class MainWindow(QMainWindow):
             sub.addSeparator()
         sub.addAction(icons.icon("search"), "Other Application …\tCtrl+Enter", self.open_with_selected)
         m.addAction(icons.icon("eye"), "Quick Look\tSpace", self.quick_look)
+        if not n.is_dir:
+            from . import editors as _ed
+            k = _ed.kind_for(paths[0])
+            if k is not None:
+                m.addAction(icons.icon("edit" if k in ("text", "table") else "eye"),
+                            ("Edit in Atlas" if k in ("text", "table") else "View in Atlas") + "\tF4",
+                            self.edit_selected)
         m.addAction(icons.icon("reveal"), "Show in Folder\tE", self.reveal_selected)
         if not n.is_dir and not many:
             m.addAction(icons.icon("plus"), "Show in New Tab", lambda: self.new_tab(os.path.dirname(paths[0]),
                                                                                      select=paths[0]))
         if n.is_dir and not many:
-            m.addAction(icons.icon("code"), "Open Terminal Here", lambda: self.open_terminal(paths[0]))
+            m.addAction(icons.icon("terminal"), "Open Terminal Here\tF4", lambda: self.open_terminal(paths[0]))
+        if explorer:
+            m.addAction(icons.icon("command"), "Run Command …\t!", self.run_command)
         m.addSeparator()
 
         # --- archives (Ark-style)
@@ -2814,6 +2950,10 @@ class MainWindow(QMainWindow):
                         lambda: self.toggle_sidebar_place(paths[0]))
         m.addSeparator()
 
+        on_shelf = all(self.shelf.contains(x) for x in paths)
+        m.addAction(icons.icon("shelf"), ("Take off the Shelf" if on_shelf else "Put on the Shelf") + "\tS",
+                    self.toggle_shelf)
+
         # --- remove
         in_pile = all(self.pile.contains(x) for x in paths)
         m.addAction(icons.icon("pile"), ("Remove from Discard Pile" if in_pile else "Add to Discard Pile") + "\tX / Del",
@@ -2826,17 +2966,120 @@ class MainWindow(QMainWindow):
         md = QGuiApplication.clipboard().mimeData()
         return md is not None and md.hasUrls() and any(u.isLocalFile() for u in md.urls())
 
-    def open_terminal(self, path):
-        import shutil
-        import subprocess
-        for term in (os.environ.get("TERMINAL"), "kitty", "foot", "alacritty", "wezterm", "konsole", "gnome-terminal"):
-            if term and shutil.which(term):
-                subprocess.Popen([term], cwd=path, start_new_session=True,
-                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                return
-        self.toast("No terminal found (set $TERMINAL)", "error")
+    def open_terminal(self, path=None):
+        """T: a terminal in the current folder (or the given one)."""
+        from ..core import terminal
+        path = path or self.shelf_target() or os.path.expanduser("~")
+        if not terminal.open_in(path):
+            self.toast("No terminal found – set $TERMINAL", "error")
 
-    # ================================================================== autosort
+    def run_command(self):
+        """!: run a shell command in the current folder, on the selection ({} = selected paths)."""
+        from .dialogs import RunCommandDialog
+        folder = self.shelf_target()
+        if folder is None:
+            self.toast("Open a folder first", "info", ms=2000)
+            return
+        paths = [p for p in self.selected_paths() if self.archive_of(p) is None]
+        RunCommandDialog(self, folder, paths).exec()
+
+    # ------------------------------------------------------------ built-in viewers / editors
+    def edit_file(self, path: str, line: int | None = None):
+        """Open a file in Atlas' own viewer/editor (text, code, Markdown, CSV, images, audio, video)."""
+        from . import editors
+        if self.archive_of(path) is not None:
+            real = self.real_path(path, max_size=500_000_000)
+            if not real:
+                return
+            path = real
+        if editors.open_file(self, path, line) is None and os.path.isfile(path):
+            self.toast(f"No built-in viewer for {os.path.basename(path)} – opened with the default app", "info",
+                       ms=2600)
+            self.open_paths([path])
+
+    def edit_selected(self):
+        """F4: the selected file in the built-in editor/viewer (a folder: a terminal there)."""
+        nodes = self.selected()
+        if not nodes:
+            return
+        n = nodes[0]
+        if n.is_dir:
+            self.open_terminal(n.path())
+            return
+        for x in nodes[:8]:
+            if not x.is_dir:
+                self.edit_file(x.path())
+
+    # ------------------------------------------------------------ shelf
+    def _shelf_changed(self):
+        self.sidebar.set_shelf(len(self.shelf))
+
+    def shelf_target(self) -> str | None:
+        """The folder "Here" means: the one shown in the Overview (not inside an archive)."""
+        n = self.explorer.node
+        if n is None or (self.ws is not None and self.ws.archive):
+            return None
+        p = n.path()
+        return p if os.path.isdir(p) else None
+
+    def toggle_shelf(self):
+        """S: put the selection on the shelf, or take it off again."""
+        nodes = self.selected()
+        if not nodes:
+            return
+        paths = [n.path() for n in nodes]
+        if self.is_virtual(paths):
+            self._read_only()
+            return
+        added = self.shelf.toggle(paths)
+        what = nodes[0].name if len(nodes) == 1 else f"{len(nodes)} items"
+        self.record("shelf_add" if added else "shelf_remove", paths,
+                    f"{'Put' if added else 'Take'} {what} {'on' if added else 'off'} the shelf")
+        if len(nodes) == 1 and added and self.current_view == 0:
+            self.move_selection(1)
+        self.toast(f"{what} {'on' if added else 'off'} the shelf · {len(self.shelf)} items  (Ctrl+Shift+V copies "
+                   f"them here)", "info", "Show", lambda: self.switch_view(8), ms=2600)
+
+    def shelf_here(self, move: bool):
+        """Copy (or move) everything on the shelf into the current folder."""
+        self.shelf.prune()
+        dest = self.shelf_target()
+        if not self.shelf.items:
+            self.toast("The shelf is empty – put files on it with S", "info", ms=2200)
+            return
+        if dest is None:
+            self.toast("Open the folder to put them in first", "info", ms=2200)
+            return
+        paths = [p for p in self.shelf.items if os.path.dirname(p.rstrip("/")) != dest or not move]
+        if not paths:
+            self.toast("They are all here already", "info", ms=2000)
+            return
+        self.transfer_paths(paths, dest, move)    # a move updates the shelf to the new places when it is done
+
+    def shelf_zip(self):
+        self.shelf.prune()
+        dest = self.shelf_target()
+        if not self.shelf.items or dest is None:
+            return
+        from ..core import archives as arcs
+        out = arcs.default_name([os.path.join(dest, "Shelf")], ".zip")
+        self.busy_spinner.start()
+        items = list(self.shelf.items)
+
+        def done(res):
+            self.busy_spinner.stop()
+            self.record("copy", [res], f"Zip the shelf into {os.path.basename(res)}")
+            self.after_external_change([dest])
+            self.toast(f"Created {os.path.basename(res)} ({fmt.size(os.path.getsize(res))})", "ok", "Show",
+                       lambda: self.goto_path(res), ms=4000)
+
+        def fail(msg):
+            self.busy_spinner.stop()
+            if msg != "cancelled":
+                self.toast(f"Could not zip: {msg}", "error")
+        task = run_task(arcs.compress, items, out, on_done=done, on_fail=fail)
+        self.ops.add(f"Zipping {len(items)} item(s) from the shelf", task, "archive", determinate=False)
+
     def set_autosort(self, on: bool, quiet=False):
         for d in self.watcher.directories():
             self.watcher.removePath(d)
@@ -2878,6 +3121,17 @@ class MainWindow(QMainWindow):
             Command("Discard Pile", "pile", lambda: self.switch_view(6), "7", "delete marked"),
             Command("Tools …", "grid", self.sidebar.toggle_tools, "", "tools menu clean duplicates virus popup"),
             Command("Network", "globe", lambda: self.switch_view(7), "8", "smb sftp server share connect"),
+            Command("Shelf", "shelf", lambda: self.switch_view(8), "9", "collect gather basket clipboard"),
+            Command("Put on / Take off the Shelf", "shelf", self.toggle_shelf, "S", "collect gather add"),
+            Command("Copy Shelf Here", "copy", lambda: self.shelf_here(False), "Ctrl Shift V", "shelf paste"),
+            Command("Move Shelf Here", "sort", lambda: self.shelf_here(True), "", "shelf paste move"),
+            Command("Zip the Shelf Here", "archive", self.shelf_zip, "", "shelf compress pack"),
+            Command("Search Inside Files …", "search", lambda: QTimer.singleShot(0, lambda: self.palette.open("?")),
+                    "?", "grep ripgrep content text find in files"),
+            Command("Edit / View in Atlas", "edit", self.edit_selected, "F4", "editor viewer text image video csv"),
+            Command("Open Terminal Here", "terminal", lambda: self.open_terminal(), "T", "shell console kitty"),
+            Command("Run Command on Selection …", "command", self.run_command, "!", "shell execute script"),
+            Command("Undo History …", "history", self.show_undo_history, "U", "undo list revert operations"),
             Command("Connect to Server …", "link", self.connect_to_server_prompt, "", "smb sftp ssh nas share mount"),
             Command("Add / Remove Folder in Sidebar", "sidebar", self.toggle_sidebar_place, "Ctrl D",
                     "favorite bookmark pin place location"),
@@ -3019,7 +3273,7 @@ class MainWindow(QMainWindow):
             if key == Qt.Key_G and not shift:
                 self.open_git()
                 return True
-            if Qt.Key_1 <= key <= Qt.Key_8:
+            if Qt.Key_1 <= key <= Qt.Key_9:
                 self.switch_view(key - Qt.Key_1)
                 return True
         if key == Qt.Key_F3 and self.current_view == 0:
@@ -3095,6 +3349,9 @@ class MainWindow(QMainWindow):
             if key == Qt.Key_X:
                 self.clipboard_set(True)
                 return True
+            if key == Qt.Key_V and shift:
+                self.shelf_here(False)
+                return True
             if key == Qt.Key_V:
                 self.clipboard_paste()
                 return True
@@ -3110,6 +3367,9 @@ class MainWindow(QMainWindow):
             return True
         if key == Qt.Key_F2:
             self.rename_selected()
+            return True
+        if key == Qt.Key_F4:
+            self.edit_selected()
             return True
         if key == Qt.Key_Escape:
             if self.quicklook.isVisible():
@@ -3154,7 +3414,7 @@ class MainWindow(QMainWindow):
             self.router.chord_timer.start()
             return True
 
-        if text and text in "12345678" and not mods & ~Qt.ShiftModifier:
+        if text and text in "123456789" and not mods & ~Qt.ShiftModifier:
             self.switch_view(int(text) - 1)
             return True
         if text == "G":
@@ -3171,6 +3431,18 @@ class MainWindow(QMainWindow):
             return True
         if text == "x":
             self.toggle_pile()
+            return True
+        if text == "s":
+            self.toggle_shelf()
+            return True
+        if text == "T":
+            self.open_terminal()
+            return True
+        if text == "!":
+            self.run_command()
+            return True
+        if text == "U":
+            self.show_undo_history()
             return True
         if text == "y":
             self.copy_path()

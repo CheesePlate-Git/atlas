@@ -125,12 +125,13 @@ def _copy_tree(src, dst, pr: _Progress):
 
 
 def transfer(sources: list[str], dest_dir: str, move: bool, progress=None, cancel=None,
-             policy: str = "keep_both", displaced: list | None = None) -> list[str]:
+             policy: str = "keep_both", displaced: list | None = None, pairs: list | None = None) -> list[str]:
     """Copy or move sources into dest_dir. Returns the created destination paths.
 
     policy for names that already exist: "keep_both" (add " (1)"), "replace" (the old one is renamed to
     "name (replaced)" and its new path appended to `displaced` – Atlas puts it on the discard pile), "skip".
-    progress gets (bytes done, bytes total, current file name)."""
+    progress gets (bytes done, bytes total, current file name). pairs, if given, gets (source, destination) for
+    every item done (for undo)."""
     created = []
     plan = []
     for src in sources:
@@ -183,6 +184,8 @@ def transfer(sources: list[str], dest_dir: str, move: bool, progress=None, cance
             if move:
                 os.remove(src)
         created.append(dst)
+        if pairs is not None:
+            pairs.append((src, dst))
     return created
 
 

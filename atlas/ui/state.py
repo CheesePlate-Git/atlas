@@ -79,6 +79,79 @@ class Pile(QObject):
 
 
 # ---------------------------------------------------------------------------- shared between windows
+class Shelf(QObject):
+    """Files collected from anywhere, to copy, move or pack together later (kept in order, across restarts)."""
+
+    changed = Signal()
+
+    def __init__(self):
+        super().__init__()
+        try:
+            raw = settings().value("shelf", "[]")
+            data = json.loads(raw) if isinstance(raw, str) else []
+            self.items: list[str] = [p for p in data if isinstance(p, str) and os.path.lexists(p)]
+        except (ValueError, TypeError):
+            self.items = []
+
+    def _save(self):
+        settings().setValue("shelf", json.dumps(self.items))
+        self.changed.emit()
+
+    def contains(self, path: str) -> bool:
+        return path in self.items
+
+    def add(self, paths):
+        new = [p for p in paths if p not in self.items]
+        if new:
+            self.items += new
+            self._save()
+
+    def remove(self, paths):
+        drop = set(paths)
+        if drop & set(self.items):
+            self.items = [p for p in self.items if p not in drop]
+            self._save()
+
+    def toggle(self, paths) -> bool:
+        """All already on the shelf → take them off; otherwise add all. Returns True if added."""
+        paths = list(paths)
+        if paths and all(p in self.items for p in paths):
+            self.remove(paths)
+            return False
+        self.add(paths)
+        return True
+
+    def replace(self, old: str, new: str):
+        if old in self.items:
+            self.items[self.items.index(old)] = new
+            self._save()
+
+    def clear(self):
+        if self.items:
+            self.items = []
+            self._save()
+
+    def prune(self):
+        keep = [p for p in self.items if os.path.lexists(p)]
+        if len(keep) != len(self.items):
+            self.items = keep
+            self._save()
+
+    def __len__(self):
+        return len(self.items)
+
+
+_shelf: Shelf | None = None
+
+
+def shared_shelf() -> Shelf:
+    """One shelf for every Atlas window."""
+    global _shelf
+    if _shelf is None:
+        _shelf = Shelf()
+    return _shelf
+
+
 _pile: Pile | None = None
 
 

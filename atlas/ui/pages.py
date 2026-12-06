@@ -1400,12 +1400,109 @@ class PilePage(Page):
             self.main.delete_paths(paths)
 
     def clear(self):
+        items = list(self.main.pile.items.items())
         self.main.pile.clear()
-        self.main.toast("Discard pile cleared – nothing was deleted", "info")
+        if items:
+            self.main.record("pile_remove", items, f"Clear the discard pile ({len(items)} items)")
+        self.main.toast("Discard pile cleared – nothing was deleted", "info", "Undo", self.main.undo)
 
     def handle_key(self, key, mods, text):
         if key == Qt.Key_Delete and mods & Qt.ShiftModifier:
             self.delete_all()
+            return True
+        return False
+
+
+# ============================================================================ Shelf
+class ShelfPage(Page):
+    title = "Shelf"
+    uses_inspector = True
+
+    def __init__(self, main):
+        super().__init__(main)
+        self.header = PageHeader("Shelf", "Collect files from anywhere with S, then copy or move them all into the "
+                                 "folder you are in (Ctrl+Shift+V there), or pack them into one zip.", "shelf")
+        self.btn_copy = button("Copy Here", "copy", "primary", "Ctrl+Shift+V", on_click=lambda: self.main.shelf_here(False))
+        self.btn_move = button("Move Here", "sort", tip="Move everything on the shelf into the current folder",
+                               on_click=lambda: self.main.shelf_here(True))
+        self.btn_zip = button("Zip", "archive", tip="Pack everything on the shelf into one zip in the current folder",
+                              on_click=self.main.shelf_zip)
+        self.btn_remove = button("Remove", "x", tip="Take the selected items off the shelf", shortcut="Del",
+                                 on_click=self.remove_selected)
+        self.btn_clear = button("Clear", None, tip="Take everything off the shelf (nothing is deleted)",
+                                on_click=self.clear)
+        for b in (self.btn_clear, self.btn_remove, self.btn_zip, self.btn_move, self.btn_copy):
+            self.header.actions.addWidget(b)
+        self.dest = label("", "Muted")
+        self.model = NodeTableModel(["name", "size", "kind", "location"], None)
+        self.proxy = NodeProxy()
+        self.proxy.setSourceModel(self.model)
+        self.table = make_table(self.model, self.proxy)
+        self.table.setSortingEnabled(False)
+        self.table.selectionModel().selectionChanged.connect(self._sel)
+        self.table.activated.connect(lambda ix: self.main.open_selected())
+        self.table.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.table.customContextMenuRequested.connect(
+            lambda pos: self.main.context_menu(self.selected_nodes(), self.table.viewport().mapToGlobal(pos)))
+        self.empty = label("The shelf is empty. Select files anywhere and press S to put them here.", "Muted",
+                           wrap=True)
+        self.empty.setAlignment(Qt.AlignCenter)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(0)
+        lay.addWidget(self.header)
+        top = QWidget()
+        top.setLayout(hbox(self.dest, None, margins=(22, 0, 22, 10)))
+        lay.addWidget(top)
+        body = QWidget()
+        body.setLayout(vbox(self.empty, self.table, margins=(12, 0, 12, 10)))
+        lay.addWidget(body, 1)
+        main.shelf.changed.connect(self.reload)
+        self.reload()
+
+    def main_view(self):
+        return self.table
+
+    def on_show(self):
+        self.main.shelf.prune()
+        self.reload()
+
+    def reload(self):
+        nodes = [n for n in (self.main.node_for_path(p) for p in list(self.main.shelf.items)) if n is not None]
+        self.model.set_rows(nodes)
+        has = bool(nodes)
+        self.empty.setVisible(not has)
+        self.table.setVisible(has)
+        for b in (self.btn_copy, self.btn_move, self.btn_zip, self.btn_remove, self.btn_clear):
+            b.setEnabled(has)
+        here = self.main.shelf_target()
+        self.dest.setText(f"{len(nodes)} items · {fmt.size(sum(n.size for n in nodes))}   ·   "
+                          f"“Here” is {fmt.home_short(here) if here else '— (open a folder first)'}" if has else "")
+
+    def _sel(self, *_):
+        nodes = selected_nodes(self.table)
+        if nodes:
+            self.main.inspect(nodes[0], len(nodes))
+
+    def selected_nodes(self):
+        return selected_nodes(self.table)
+
+    def remove_selected(self):
+        paths = [self.model.path_of(n) for n in self.selected_nodes()]
+        if paths:
+            self.main.shelf.remove(paths)
+            self.main.record("shelf_remove", paths, f"Take {len(paths)} item(s) off the shelf")
+
+    def clear(self):
+        items = list(self.main.shelf.items)
+        self.main.shelf.clear()
+        if items:
+            self.main.record("shelf_remove", items, f"Clear the shelf ({len(items)} items)")
+        self.main.toast("Shelf cleared – nothing was deleted", "info", "Undo", self.main.undo, ms=3000)
+
+    def handle_key(self, key, mods, text):
+        if key in (Qt.Key_Delete, Qt.Key_Backspace) and not mods:
+            self.remove_selected()
             return True
         return False
 

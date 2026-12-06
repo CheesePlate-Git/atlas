@@ -14,7 +14,7 @@ from ..core.model import Node
 from . import icons, theme
 from .models import NODE_ROLE, NodeProxy, NodeTableModel, make_table, remember_sort, selected_nodes
 from .treemap import TreemapWidget
-from .widgets import FilterEdit, Spinner, StatBlock, button, hbox, label, vbox
+from .widgets import FilterEdit, Spinner, StatBlock, button, hbox, label, run_task, vbox
 
 
 class PathEdit(QLineEdit):
@@ -219,8 +219,12 @@ class ExplorerPage(QWidget):
         self.table.customContextMenuRequested.connect(self._table_menu)
 
         self.filter = FilterEdit("Filter current contents   /", self.table)
+        self.filter.setToolTip("Words match names – from two letters on also in all subfolders.\n"
+                               "ext:lua,py   type:image   >100M  <4K   today  7d  2w  >1y   dir:  file:")
         self.filter.textChanged.connect(self._apply_filter)
         self._deep_timer = QTimer(self, singleShot=True, interval=150, timeout=self._deep_matches)
+        self._deep_gen = 0
+        self._deep_task = None
         self.filter.setMinimumWidth(110)
         self.filter.setMaximumWidth(260)
         self.filter.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
@@ -567,6 +571,7 @@ class ExplorerPage(QWidget):
             self.filter.blockSignals(False)
             self.proxy.setFilterFixedString("")
             self.model.set_deep([])
+            self._deep_gen += 1
         rows = [c for c in node.children if self.show_hidden or not c.name.startswith(".")]
         self.model.set_rows(rows, ref_size=max(1, node.size))
         self.model.ref_node = node
@@ -720,7 +725,9 @@ class ExplorerPage(QWidget):
     def _apply_filter(self, text):
         self.proxy.setFilterFixedString(text)
         self.model.set_deep([])
-        if len(text.strip()) >= 2:
+        self._deep_gen += 1
+        q = self.model.query
+        if q is not None and (q.has_ops or sum(len(w) for w in q.words) >= 2):
             self._deep_timer.start()      # matches in subfolders come a moment later, so typing stays instant
         self.table.scrollToTop()
         if self.proxy.rowCount():
@@ -730,18 +737,29 @@ class ExplorerPage(QWidget):
     DEEP_LIMIT = 300
 
     def _deep_matches(self):
-        """Fill in filter matches from all subfolders of the shown folder (from the search index)."""
-        text = self.filter.text().strip()
+        """Fill in filter matches from all subfolders of the shown folder (in the background)."""
+        from ..core import query
+        q = self.model.query
         idx = self.main.search_index
         node = self.node
-        if len(text) < 2 or idx is None or node is None or node.root() is not idx.root:
+        if q is None or idx is None or node is None or node.root() is not idx.root:
             return
-        base = node.path().rstrip(os.sep) + os.sep
-        hits = [n for n in idx.search(text, limit=4000, scan_cap=20000)
-                if n.parent is not node and n.path().startswith(base)
-                and (self.show_hidden or "/." not in n.path()[len(base) - 1:])]
+        if self._deep_task is not None:
+            self._deep_task.cancel()
+        gen = self._deep_gen
+        hidden = self.show_hidden
+
+        def work(progress=None, cancel=None):
+            return query.deep_matches(idx, node, q, hidden, self.DEEP_LIMIT, cancel)
+
+        self._deep_task = run_task(work, on_done=lambda hits, g=gen, n=node: self._deep_done(g, n, hits))
+
+    def _deep_done(self, gen, node, hits):
+        self._deep_task = None
+        if gen != self._deep_gen or node is not self.node:
+            return
         cur = self.table.currentIndex()
-        self.model.set_deep(hits[:self.DEEP_LIMIT])
+        self.model.set_deep(hits)
         if not cur.isValid() and self.proxy.rowCount():
             self.table.setCurrentIndex(self.proxy.index(0, 0))
         self._update_count()

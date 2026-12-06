@@ -568,6 +568,21 @@ class Sidebar(QFrame):
         pl.addLayout(vbox(self.pile_title, self.pile_sub, spacing=0), 1)
         self.pile_btn.clicked.connect(lambda: self.viewActivated.emit(6))
 
+        self.shelf_btn = ClickRow()
+        sl = QHBoxLayout(self.shelf_btn)
+        sl.setContentsMargins(10, 4, 10, 4)
+        sic = QLabel()
+        sic.setPixmap(icons.pixmap("shelf", theme.TEXT2, 18))
+        self.shelf_title = QLabel("Shelf")
+        self.shelf_title.setStyleSheet("font-weight: 600;")
+        self.shelf_sub = label("Collect files with S", "Faint")
+        for w in (sic, self.shelf_title, self.shelf_sub):
+            w.setAttribute(Qt.WA_TransparentForMouseEvents)
+        sl.addWidget(sic)
+        sl.addLayout(vbox(self.shelf_title, self.shelf_sub, spacing=0), 1)
+        self.shelf_btn.setToolTip("Files you collected to copy or move together  (9)")
+        self.shelf_btn.clicked.connect(lambda: self.viewActivated.emit(8))
+
         hint = label("Ctrl K  Commands & search   ·   ?  Shortcuts", "Faint")
         hint.setAlignment(Qt.AlignCenter)
         hint.setStyleSheet(f"color: {theme.TEXT3}; font-size: 11px;")
@@ -621,6 +636,7 @@ class Sidebar(QFrame):
         line.setStyleSheet(f"background: {theme.BORDER};")
         lay.addWidget(line)
         lay.addWidget(self.tools_btn)
+        lay.addWidget(self.shelf_btn)
         lay.addWidget(self.pile_btn)
         lay.addWidget(hint)
 
@@ -897,6 +913,10 @@ class Sidebar(QFrame):
 
     def tools_open(self) -> bool:
         return self.tools_popup is not None and self.tools_popup.isVisible()
+
+    def set_shelf(self, count: int):
+        self.shelf_sub.setText(f"{count} item{'s' if count != 1 else ''} collected" if count else "Collect files with S")
+        self.shelf_title.setStyleSheet("font-weight: 600;" + (f" color: {theme.ACCENT};" if count else ""))
 
     def set_pile(self, count: int, total: int):
         self.pile_sub.setText("No items marked" if not count else f"{count} items · {fmt.size(total)}")

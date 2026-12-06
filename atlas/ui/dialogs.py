@@ -4,7 +4,7 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass
 
-from PySide6.QtCore import QRectF, QSize, Qt, QTimer, QUrl
+from PySide6.QtCore import QProcess, QRectF, QSize, Qt, QTimer, QUrl
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QImageReader, QPainter, QPixmap
 from PySide6.QtWidgets import (QPushButton, QSlider, QDialog, QFrame, QGridLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem,
                                QPlainTextEdit, QScrollArea, QStyle, QStyledItemDelegate, QVBoxLayout, QWidget)
@@ -140,7 +140,7 @@ class CommandPalette(QWidget):
                                  f"border-radius: 12px; }}")
         self.frame.setObjectName("pal")
         self.edit = QLineEdit()
-        self.edit.setPlaceholderText("Search commands, folders or files …   (type / or ~ for a path)")
+        self.edit.setPlaceholderText("Search commands, folders or files …   (/ or ~ for a path, ? inside files)")
         self.edit.setStyleSheet(f"QLineEdit {{ background: transparent; border: none; font-size: 16px; padding: 12px 6px; }}")
         self.edit.addAction(icons.icon("search", theme.TEXT3, 18), QLineEdit.LeadingPosition)
         self.list = QListWidget()
@@ -152,7 +152,7 @@ class CommandPalette(QWidget):
         line = QFrame()
         line.setFixedHeight(1)
         line.setStyleSheet(f"background: {theme.BORDER};")
-        foot = label("↑↓ select   ↵ run   Ctrl ↵ show in folder   Tab complete path   Esc close", "Faint")
+        foot = label("↑↓ select   ↵ run   Ctrl ↵ show in folder   Tab complete path   ? text inside files   Esc close", "Faint")
         foot.setContentsMargins(14, 6, 14, 8)
         lay = QVBoxLayout(self.frame)
         lay.setContentsMargins(8, 4, 8, 4)
@@ -180,6 +180,7 @@ class CommandPalette(QWidget):
         self.edit.end(False)
 
     def close(self):
+        self._stop_grep()
         self.hide()
         if self._prev_focus is not None:
             try:
@@ -214,6 +215,10 @@ class CommandPalette(QWidget):
     def update_results(self):
         q = self.edit.text().strip()
         self.list.clear()
+        if q.startswith("?"):
+            self._grep(q[1:].strip())
+            return
+        self._stop_grep()
         cmds = self.main.commands()
         if q.startswith(("/", "~")):
             path = os.path.abspath(os.path.expanduser(q))
@@ -271,6 +276,95 @@ class CommandPalette(QWidget):
                 self._add_header("File search is available once the scan is done")
         self._select_first()
 
+    # ------------------------------------------------------------ ? search inside files
+    def _grep_root(self) -> str:
+        m = self.main
+        n = m.explorer.node
+        if n is not None and not (m.ws is not None and m.ws.archive) and os.path.isdir(n.path()):
+            return n.path()
+        return os.path.expanduser("~")
+
+    def _stop_grep(self):
+        p = getattr(self, "_grep_proc", None)
+        self._grep_proc = None
+        if p is not None:
+            p.finished.disconnect()
+            p.readyReadStandardOutput.disconnect()
+            p.kill()
+            p.waitForFinished(500)
+
+    def _grep(self, pattern: str):
+        from ..core import grep
+        self._stop_grep()
+        root = self._grep_root()
+        if len(pattern) < 2:
+            self._add_header(f"Search inside files under {fmt.home_short(root)} – type at least 2 characters")
+            return
+        cmd = grep.command(pattern, root)
+        if cmd is None:
+            self._add_header("Install ripgrep (rg) to search inside files")
+            return
+        self._grep_hits, self._grep_buf, self._grep_where = [], b"", root
+        proc = QProcess(self)
+        proc.setProgram(cmd[0])
+        proc.setArguments(cmd[1:])
+        proc.setStandardErrorFile(QProcess.nullDevice())
+        proc.readyReadStandardOutput.connect(self._grep_read)
+        proc.finished.connect(self._grep_finished)
+        self._grep_proc = proc
+        if not hasattr(self, "_grep_timer"):
+            self._grep_timer = QTimer(self, singleShot=True, interval=120, timeout=lambda: self._render_grep(self._grep_proc is not None))
+        proc.start()
+        self._render_grep(True)
+
+    def _grep_read(self):
+        from ..core import grep
+        p = self._grep_proc
+        if p is None:
+            return
+        self._grep_buf += p.readAllStandardOutput().data()
+        *lines, self._grep_buf = self._grep_buf.split(b"\n")
+        for raw in lines:
+            hit = grep.parse_line(raw)
+            if hit is not None:
+                self._grep_hits.append(hit)
+        if len(self._grep_hits) >= grep.MAX_HITS:
+            del self._grep_hits[grep.MAX_HITS:]
+            self._stop_grep()
+            self._render_grep(False)
+        elif not self._grep_timer.isActive():
+            self._grep_timer.start()
+
+    def _grep_finished(self, *_):
+        if self._grep_proc is not None:
+            self._grep_read()
+            if self._grep_proc is not None:
+                self._grep_proc = None
+                self._render_grep(False)
+
+    def _render_grep(self, running: bool):
+        from ..core import grep
+        row = max(0, self.list.currentRow())
+        self.list.clear()
+        hits = self._grep_hits
+        where = fmt.home_short(self._grep_where)
+        files = len({h[0] for h in hits})
+        if hits:
+            more = "+" if len(hits) >= grep.MAX_HITS else ""
+            self._add_header(f"Inside files under {where} · {len(hits)}{more} matches in {files} files"
+                             + ("  · searching …" if running else ""))
+        else:
+            self._add_header(f"Searching inside files under {where} …" if running else
+                             f"No file under {where} contains that")
+        cut = len(self._grep_where.rstrip("/")) + 1
+        for path, line, text in hits:
+            name = os.path.basename(path)
+            rel = os.path.dirname(path)[cut:] or "."
+            self._add(f"{name}:{line}", f"{text}   ·   {rel}", "file_fill", "",
+                      ("hit", (path, line)), fmt.CAT_COLOR.get(fmt.category(name)))
+        if self.list.count() > 1:
+            self.list.setCurrentRow(min(max(1, row), self.list.count() - 1))
+
     def _select_first(self):
         for i in range(self.list.count()):
             if not self.list.item(i).data(R_HEADER):
@@ -327,7 +421,13 @@ class CommandPalette(QWidget):
             return
         kind, payload = it.data(R_PAYLOAD)
         self.close()
-        if kind == "cmd":
+        if kind == "hit":
+            path, line = payload
+            if reveal:
+                self.main.open_typed_path(path)
+            else:
+                self.main.edit_file(path, line)
+        elif kind == "cmd":
             QTimer.singleShot(0, payload.run)
         elif kind == "node":
             n: Node = payload
@@ -1003,13 +1103,13 @@ SHORTCUTS = [
         ("g g  /  G", "Top / bottom of list"),
         ("g h · g d · g o · g s", "Home · Downloads · Documents · Computer"),
         ("Ctrl D", "Add the folder to the sidebar (again: remove it)"),
-        ("Ctrl K", "Commands & search (files, folders, paths)"),
+        ("Ctrl K", "Commands & search (files, folders, paths) · start with ? to search inside files"),
         ("Ctrl L", "Type a path (with suggestions)"),
         ("Ctrl Shift L", "Edit the path bar · or click next to the path; right-click copies it"),
-        ("/  ·  Ctrl F", "Filter list"),
+        ("/  ·  Ctrl F", "Filter (also subfolders) · ext:lua  type:image  >100M  7d  >1y  dir:"),
     ]),
     ("Views", [
-        ("1 … 8", "Overview · Clean Up · Duplicates · Large · Downloads · Virus · Pile · Network"),
+        ("1 … 9", "Overview · Clean Up · Duplicates · Large · Downloads · Virus · Pile · Network · Shelf"),
         ("t", "Toggle treemap"),
         ("i  ·  Ctrl I", "Toggle details panel"),
         ("Ctrl B", "Toggle sidebar"),
@@ -1023,6 +1123,9 @@ SHORTCUTS = [
         ("Shift ↑↓  ·  PgUp/PgDn", "Quick Look: scroll documents, text, tables"),
         ("S  (Quick Look)", "Markdown / HTML / notebook: rendered ⇄ source"),
         ("Enter  ·  o", "Open with default app"),
+        ("F4", "Edit / view in Atlas: text & code, Markdown, CSV, images, audio, video"),
+        ("T  ·  !", "Terminal here · run a command on the selection"),
+        ("s  ·  Ctrl Shift V", "Put on / take off the shelf · copy the shelf here"),
         ("Drag & drop", "Drag files into other apps · drop onto Atlas · hover a folder to open it"),
         ("Ctrl Enter", "Open with … (choose app, “always”)"),
         ("e", "Show in folder"),
@@ -1047,7 +1150,7 @@ SHORTCUTS = [
         ("Drag a marked row", "Drags all marked items (other side, other window, other app)"),
         ("Esc", "Clear the marks (keeps the row under the cursor)"),
         ("Ctrl A", "Select all"),
-        ("Ctrl Z", "Undo (rename, sorting)"),
+        ("Ctrl Z  ·  U", "Undo the last operation · pick one from the undo history"),
     ]),
     ("Tools", [
         ("Enter", "Primary action (search, scan, sort …)"),
@@ -1109,3 +1212,163 @@ class HelpDialog(QDialog):
             self.close()
         else:
             super().keyPressEvent(e)
+
+
+# ============================================================================ run a command
+class RunCommandDialog(QDialog):
+    """!: a shell command in the current folder; {} = the selected paths, {n} = their names, {dir} = the folder.
+    The output is shown when it finishes; "In a terminal" runs it in a terminal window instead."""
+
+    def __init__(self, main, folder: str, paths: list[str]):
+        super().__init__(main)
+        from PySide6.QtWidgets import QCheckBox, QComboBox
+        from .state import settings
+        self.main, self.folder, self.paths = main, folder, paths
+        self.proc = None
+        self.setWindowTitle("Run Command")
+        self.resize(720, 200)
+        self.setStyleSheet(f"QDialog {{ background: {theme.PANEL}; }}")
+        self.combo = QComboBox()
+        self.combo.setEditable(True)
+        self.combo.setInsertPolicy(QComboBox.NoInsert)
+        hist = settings().value("run/history", []) or []
+        self.combo.addItems([h for h in (hist if isinstance(hist, list) else [hist]) if h])
+        self.combo.setCurrentText("")
+        self.combo.lineEdit().setPlaceholderText("e.g.  chmod +x {}    ·    ffmpeg -i {} out.mp3    ·    make")
+        sel = (f"{len(paths)} selected: " + ", ".join(os.path.basename(p) for p in paths[:3])
+               + (" …" if len(paths) > 3 else "")) if paths else "nothing selected"
+        info = label(f"In {fmt.home_short(folder)}  ·  {sel}  ·  {{}} = selected paths, {{n}} = names", "Muted",
+                     wrap=True)
+        self.term = QCheckBox("In a terminal (for interactive commands)")
+        self.term.setChecked(settings().value("run/terminal", False, type=bool))
+        self.out = QPlainTextEdit()
+        self.out.setReadOnly(True)
+        self.out.setStyleSheet(f"font-family: '{theme.MONO}'; font-size: 12px;")
+        self.out.hide()
+        self.state = label("", "Faint")
+        self.b_run = QPushButton("Run")
+        self.b_run.setProperty("variant", "primary")
+        self.b_run.clicked.connect(self.run)
+        b_close = QPushButton("Close")
+        b_close.clicked.connect(self.close)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(20, 16, 20, 16)
+        lay.addWidget(label("Run Command", "Title"))
+        lay.addWidget(info)
+        lay.addWidget(self.combo)
+        lay.addWidget(self.term)
+        lay.addWidget(self.out, 1)
+        lay.addLayout(hbox(self.state, None, b_close, self.b_run))
+        self.combo.lineEdit().returnPressed.connect(self.run)
+        self.combo.setFocus()
+
+    def command(self) -> str:
+        from ..core import terminal
+        return terminal.expand(self.combo.currentText().strip(), self.paths, self.folder)
+
+    def run(self):
+        from ..core import terminal
+        from .state import settings
+        raw = self.combo.currentText().strip()
+        if not raw or (self.proc is not None and self.proc.state() != QProcess.NotRunning):
+            return
+        hist = settings().value("run/history", []) or []
+        hist = [raw] + [h for h in (hist if isinstance(hist, list) else [hist]) if h and h != raw]
+        settings().setValue("run/history", hist[:30])
+        settings().setValue("run/terminal", self.term.isChecked())
+        cmd = self.command()
+        if self.term.isChecked():
+            ok = terminal.open_in(self.folder, ["sh", "-c", f'{cmd}; echo; echo "[exit $?] – Enter closes"; read _'])
+            if not ok:
+                self.main.toast("No terminal found – set $TERMINAL", "error")
+            self.close()
+            return
+        self.out.clear()
+        self.out.show()
+        self.resize(self.width(), max(self.height(), 460))
+        self.state.setText("Running …")
+        self.b_run.setEnabled(False)
+        self.proc = QProcess(self)
+        self.proc.setWorkingDirectory(self.folder)
+        self.proc.setProcessChannelMode(QProcess.MergedChannels)
+        self.proc.readyReadStandardOutput.connect(self._read)
+        self.proc.finished.connect(self._done)
+        self.proc.start("sh", ["-c", cmd])
+
+    def _read(self):
+        data = self.proc.readAllStandardOutput().data().decode("utf-8", "replace")
+        self.out.moveCursor(self.out.textCursor().MoveOperation.End)
+        self.out.insertPlainText(data)
+        self.out.ensureCursorVisible()
+
+    def _done(self, code, _status):
+        self._read()
+        self.b_run.setEnabled(True)
+        self.state.setText(f"Finished · exit code {code}" if code == 0 else f"Failed · exit code {code}")
+        self.state.setStyleSheet(f"color: {theme.OK if code == 0 else theme.DANGER};")
+        if not self.out.toPlainText().strip():
+            self.out.setPlainText("(no output)")
+        self.main.after_external_change([self.folder])
+
+    def closeEvent(self, e):
+        if self.proc is not None and self.proc.state() != QProcess.NotRunning:
+            self.proc.kill()
+            self.proc.waitForFinished(1000)
+        super().closeEvent(e)
+
+
+# ============================================================================ undo history
+class UndoHistory(QDialog):
+    """U: everything Atlas can undo, newest first. Enter undoes the selected entry."""
+
+    def __init__(self, main):
+        super().__init__(main)
+        self.main = main
+        self.setWindowTitle("Undo History")
+        self.resize(620, 460)
+        self.setStyleSheet(f"QDialog {{ background: {theme.PANEL}; }}")
+        self.list = QListWidget()
+        self.list.itemActivated.connect(lambda _it: self.undo_selected())
+        self.b_undo = QPushButton("Undo")
+        self.b_undo.setProperty("variant", "primary")
+        self.b_undo.clicked.connect(self.undo_selected)
+        b_close = QPushButton("Close")
+        b_close.clicked.connect(self.close)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(20, 16, 20, 16)
+        lay.addWidget(label("Undo History", "Title"))
+        lay.addWidget(label("Newest first. Any entry can be undone, not just the last one. Nothing gets deleted: "
+                            "copies and new files go on the discard pile.", "Muted", wrap=True))
+        lay.addWidget(self.list, 1)
+        lay.addLayout(hbox(None, b_close, self.b_undo))
+        self.fill()
+
+    def fill(self):
+        import time as _time
+        self.list.clear()
+        now = _time.time()
+        for i in range(len(self.main.undo_stack) - 1, -1, -1):
+            e = self.main.undo_stack[i]
+            ago = int(now - e["time"])
+            when = "just now" if ago < 60 else f"{ago // 60} min ago" if ago < 3600 else f"{ago // 3600} h ago"
+            it = QListWidgetItem(f"{e['label']}     ·  {when}")
+            it.setData(Qt.UserRole, i)
+            self.list.addItem(it)
+        if not self.main.undo_stack:
+            it = QListWidgetItem("Nothing to undo yet")
+            it.setFlags(Qt.NoItemFlags)
+            self.list.addItem(it)
+        else:
+            self.list.setCurrentRow(0)
+        self.b_undo.setEnabled(bool(self.main.undo_stack))
+        self.list.setFocus()
+
+    def undo_selected(self):
+        it = self.list.currentItem()
+        if it is None or it.data(Qt.UserRole) is None:
+            return
+        row = self.list.currentRow()
+        self.main.undo_entry(it.data(Qt.UserRole))
+        self.fill()
+        if self.list.count() and self.main.undo_stack:
+            self.list.setCurrentRow(min(row, self.list.count() - 1))

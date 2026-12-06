@@ -27,7 +27,7 @@ and your recent folders on the left, `Enter` opens a folder or picks, `Backspace
 types a path, `.` shows hidden files, `Esc` cancels. It is an `xdg-desktop-portal` FileChooser backend
 (`atlas.sh --portal`, started by D-Bus when needed); *Use standard picker* switches back.
 
-## Views (keys 1–8)
+## Views (keys 1–9)
 
 | Key | View | What it does |
 |-----|------|--------------|
@@ -39,8 +39,9 @@ types a path, `.` shows hidden files, `Esc` cancels. It is an `xdg-desktop-porta
 | 6 | Virus Scan | Built-in heuristics + EICAR signature; uses ClamAV automatically if installed; quarantine with restore |
 | 7 | Discard Pile | Everything marked with `x` or `Del` anywhere – review, then delete it permanently together (or clear the pile) |
 | 8 | Network | Mounted network shares, file servers found on the LAN, connect via `smb://` / `sftp://` (needs `gvfs gvfs-smb` or `sshfs`) |
+| 9 | Shelf | Files collected from anywhere with `s` – copy or move them all into the current folder (`Ctrl+Shift+V`), or zip them |
 
-Keys `1`–`8` switch views; in the sidebar the tools sit in the *Tools* row above the discard pile, which
+Keys `1`–`9` switch views; in the sidebar the tools sit in the *Tools* row above the discard pile, which
 unfolds a small panel upwards. `Ctrl+K` also lists the folders you visited
 last (passing through in under two seconds doesn't count).
 
@@ -142,6 +143,40 @@ the treemap into other apps; drop files onto Atlas (a folder row, a treemap tile
 (`Ctrl` = copy, `Shift` = move, otherwise Atlas asks). The right-click menu offers the default app, an
 *Open With* submenu, *Open Terminal Here*, paste and *Delete Permanently*.
 
+**Filtering** (`/`): words match names – from two letters on also in all subfolders below, matched against the
+relative path (`hypr binds` finds `hypr/config/binds.lua`). Operators narrow it down: `ext:lua,py`,
+`type:image` (video, audio, doc, code, archive, font, program), `>100M` / `<4K`, `today`, `yesterday`, `7d` / `2w` /
+`3mo` / `1y` (changed within), `>1y` (not changed for a year), `dir:` / `file:`. Operators alone (`>1G`) list
+everything below that matches.
+
+**Search inside files**: in `Ctrl+K`, start with `?` (`?bind = SUPER`) – ripgrep (or grep) searches the contents
+below the current folder, hidden files included, `.git` skipped. `Enter` opens the hit in the built-in editor at
+that line, `Ctrl+Enter` shows the file.
+
+**Built-in viewers and editors** (`F4`, or right-click → *Edit in Atlas*), each in its own window:
+- *Text and code*: line numbers, syntax highlighting (Python, C-like languages, JS/TS, Rust, Go, shell, Lua, SQL,
+  HTML/XML, CSS, JSON, YAML/TOML/INI/conf, Markdown), find & replace (`Ctrl+F` / `Ctrl+H`, case, whole word,
+  regex), `Ctrl+G` go to line, `Ctrl+/` comment, `Tab`/`Shift+Tab` indent, `Alt+↑/↓` move lines, `Ctrl+D`
+  duplicate, auto-indent, `Alt+Z` wrap, `Ctrl+±` zoom. Keeps the encoding and line endings, saves atomically,
+  reloads when another program changes the file (or asks, if you have unsaved changes). Markdown and HTML get a
+  live preview side by side (`Ctrl+Shift+V`), JSON a *Format* button (`Ctrl+Shift+F`).
+- *CSV/TSV*: edit cells, header row on/off, insert/delete rows and columns, sort by a column, find, copy/paste
+  blocks (tab-separated, to and from spreadsheets), undo; saves with the original separator.
+- *Images*: zoom (wheel, `+`/`-`, `0` fit, `1` 100 %), drag to pan, `←`/`→` through the folder, `R`/`Shift+R`
+  rotate, `H`/`V` flip, `Ctrl+S` saves that, `Ctrl+C` copies, `Del` puts it on the discard pile, `F11`
+  fullscreen. Animated GIFs play; WebP/HEIC/RAW are shown through a converter (view only).
+- *Audio and video*: play/pause (`Space`/`K`), seek `←`/`→` (5 s), `Shift` 30 s, volume `↑`/`↓`, `M` mute,
+  `[`/`]` speed, `N`/`P` next/previous file (albums play through), `F` fullscreen.
+
+**Terminal and commands**: `T` opens a terminal in the current folder (`$TERMINAL`, else kitty, alacritty, foot,
+wezterm, ghostty, konsole …). `!` runs a shell command there: `{}` becomes the selected paths, `{n}` their names,
+`{dir}` the folder – e.g. `chmod +x {}` or `ffmpeg -i {} out.mp3`. The output shows when it is done; tick *In a
+terminal* for interactive commands. Commands are remembered.
+
+**Undo**: `Ctrl+Z` undoes the last operation, `U` opens the undo history where any entry can be undone: renames,
+moves (moved back), copies, new files and folders, extracting (the results go on the discard pile – nothing is
+deleted outright), and the discard pile and shelf themselves. Permanent deletes can't be undone.
+
 ## Keyboard
 
 Press `?` in the app for the full list. The essentials:
@@ -152,6 +187,8 @@ Press `?` in the app for the full list. The essentials:
   `e` show in folder, `y` copy path
 - `Ctrl+,` settings (content preview in treemap tiles and details panel, hidden files, layout, default file manager)
 - `x` toggles an item on the discard pile, `Del` puts it there, `Shift+Del` deletes permanently right away
+- `F4` edit/view in Atlas, `T` terminal here, `!` run a command, `s` shelf, `Ctrl+Shift+V` copy the shelf here,
+  `Ctrl+Z` undo, `U` undo history, `?…` in `Ctrl+K` searches inside files
 - `Shift+↑/↓` mark (marks stay after letting go of Shift), `Insert` mark and move on, `Esc` clear marks
 - `Ctrl+G` Git panel (changes, commit, graph, branches, pull/push)
 - `F2` rename, `Ctrl+C/X/V` copy/cut/paste (cut items are greyed out until you paste them, `Esc` cancels the cut), `Ctrl+Shift+N` new folder, `Ctrl+N` new file (type name and extension, `Enter` creates, `Esc` cancels). Right-click → *Create New* also offers starters (text, Markdown, Python/shell script, HTML, JSON) and your `~/Templates`

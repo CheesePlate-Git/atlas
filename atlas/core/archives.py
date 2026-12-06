@@ -396,7 +396,7 @@ def default_name(paths: list[str], ext: str) -> str:
 def compress(paths: list[str], out: str, progress=None, cancel=None) -> str:
     """Create a .zip or .tar.gz/.tar.xz/.tar.bz2/.tar.zst next to the files (relative names)."""
     paths = [os.path.abspath(p) for p in paths]
-    base = os.path.dirname(paths[0])
+    base = os.path.commonpath([os.path.dirname(p) for p in paths])   # one folder, or (the shelf) several
     files: list[tuple[str, str]] = []
     for p in paths:
         if os.path.isdir(p) and not os.path.islink(p):
