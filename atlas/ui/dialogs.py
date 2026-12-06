@@ -713,6 +713,14 @@ class QuickLook(QDialog):
                 self.info_scroll.show()
                 return
             path = real
+        from ..core import devices
+        if devices.on_network(path):    # read it in the background first: on a network drive that's a download
+            self._message("Loading preview …")
+            self._later(lambda: devices.warm(path), lambda _: self._show_file(n, path))
+            return
+        self._show_file(n, path)
+
+    def _show_file(self, n, path):
         # archives: show what's inside
         from ..core import archives
         if archives.is_archive(n.name) and fmt.ext(n.name) != "epub" and self._show_archive(path):

@@ -1395,10 +1395,10 @@ class PilePage(Page):
     def selected_nodes(self):
         return selected_nodes(self.table)
 
-    def delete_all(self):
+    def delete_all(self, confirm=True):
         paths = list(self.main.pile.items)
         if paths:
-            self.main.delete_paths(paths)
+            self.main.delete_paths(paths, confirm)
 
     def clear(self):
         items = list(self.main.pile.items.items())
@@ -1409,7 +1409,7 @@ class PilePage(Page):
 
     def handle_key(self, key, mods, text):
         if key == Qt.Key_Delete and mods & Qt.ShiftModifier:
-            self.delete_all()
+            self.delete_all(confirm=False)
             return True
         return False
 
@@ -1563,6 +1563,7 @@ class NetworkPage(Page):
         lay.addWidget(body, 1)
         self._services = []
         self._need_rclone = False   # you tried to use Google Drive without rclone: say how to install it
+        self._mounting = set()      # remotes being mounted right now (a second click must not mount again)
         self.store.changed.connect(lambda: self.isVisible() and self._fill())
 
     def main_view(self):
@@ -1735,7 +1736,7 @@ class NetworkPage(Page):
         dlg = AddGoogleDriveDialog(self, names)
         if not dlg.exec():
             return
-        name, path, auto = dlg.values()
+        name, path, auto, cid, secret = dlg.values()
         self.spinner.start()
         self.btn_gdrive.setText("Cancel sign-in")
         self.status.setText("Sign in with Google in your browser and allow access – Atlas waits here …")
@@ -1755,12 +1756,12 @@ class NetworkPage(Page):
             msg = "Sign-in cancelled" if msg == "cancelled" else msg
             self.status.setText(msg)
             self.main.toast(f"Could not add Google Drive: {msg}", "error", ms=8000)
-        self.signin = run_task(lambda progress=None, cancel=None: self.gdrive.add(name, cancel),
+        self.signin = run_task(lambda progress=None, cancel=None: self.gdrive.add(name, cancel, cid, secret),
                                on_done=done, on_fail=fail)
 
     def mount_cloud(self, remote: str, open_after: bool = True):
         c = self.store.cloud(remote)
-        if c is None or self._rclone_missing():
+        if c is None or remote in self._mounting or self._rclone_missing():
             return
         if self._cloud_mounted(c["path"]):
             if open_after:
@@ -1768,8 +1769,10 @@ class NetworkPage(Page):
             return
         self.status.setText(f"Connecting {remote} …")
         self.spinner.start()
+        self._mounting.add(remote)
 
         def done(_):
+            self._mounting.discard(remote)
             self.spinner.stop()
             self.main.refresh_drives()
             self._fill()
@@ -1777,6 +1780,7 @@ class NetworkPage(Page):
                 self.main.goto_path(c["path"])
 
         def fail(msg):
+            self._mounting.discard(remote)
             self.spinner.stop()
             self.status.setText(f"{remote}: {msg}")
             self.main.toast(f"Could not connect {remote}: {msg}", "error", ms=8000)
@@ -1880,6 +1884,11 @@ class AddGoogleDriveDialog(QDialog):
         pick = button("Choose …", "folder", on_click=self._pick)
         self.auto = QCheckBox("Connect when Atlas starts")
         self.auto.setChecked(True)
+        self.cid = _QLineEdit()
+        self.cid.setPlaceholderText("optional – faster: your own Google client ID")
+        self.secret = _QLineEdit()
+        self.secret.setPlaceholderText("client secret for that ID")
+        self.secret.setEchoMode(_QLineEdit.Password)
         self.error = label("", "Muted", wrap=True)
         self.taken = taken
         ok = button("Sign in with Google …", "cloud", "primary", on_click=self._ok)
@@ -1888,7 +1897,9 @@ class AddGoogleDriveDialog(QDialog):
         self.setLayout(vbox(
             label("Your browser opens Google's sign-in. Allow access there, then the drive appears as a folder. "
                   "rclone keeps the sign-in; Atlas never sees your password.", "Muted", wrap=True),
-            label("Name"), self.name, label("Folder"), hbox(self.path, pick), self.auto, self.error,
+            label("Name"), self.name, label("Folder"), hbox(self.path, pick), self.auto,
+            label("Own client ID (rclone's shared one is slow and being retired – see the README)", "Muted",
+                  wrap=True), self.cid, self.secret, self.error,
             hbox(None, cancel, ok), spacing=8, margins=(18, 16, 18, 16)))
         self.resize(480, self.sizeHint().height())
 
@@ -1904,11 +1915,11 @@ class AddGoogleDriveDialog(QDialog):
 
     def values(self):
         return self.name.text().strip(), os.path.abspath(os.path.expanduser(self.path.text().strip())), \
-            self.auto.isChecked()
+            self.auto.isChecked(), self.cid.text().strip(), self.secret.text().strip()
 
     def _ok(self):
         from ..core import gdrive
-        name, path, _ = self.values()
+        name, path, *_ = self.values()
         if not gdrive.NAME_RE.match(name):
             self.error.setText("Use letters, digits, spaces and . _ - + @ for the name.")
         elif name in self.taken:
@@ -1917,6 +1928,8 @@ class AddGoogleDriveDialog(QDialog):
             self.error.setText("That folder isn't empty – pick an empty or new folder.")
         elif os.path.exists(path) and not os.path.isdir(path):
             self.error.setText("That's a file – pick a folder.")
+        elif bool(self.cid.text().strip()) != bool(self.secret.text().strip()):
+            self.error.setText("Enter both the client ID and its secret – or neither.")
         else:
             self.accept()
 

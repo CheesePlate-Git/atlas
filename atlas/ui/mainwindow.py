@@ -190,6 +190,7 @@ class MainWindow(QMainWindow):
         (self.cleanup_page, self.dup_page, self.large_page, self.org_page, self.virus_page, self.pile_page,
          self.network_page, self.shelf_page) = self.pages[1:]
         self.sidebar.cloudConnect.connect(self.network_page.mount_cloud)
+        self.sidebar.addCloudRequested.connect(self.add_google_drive)
         QTimer.singleShot(0, self.network_page.automount)   # once the window is built
         self.stack = QStackedWidget()
         for p in self.pages:
@@ -1460,6 +1461,10 @@ class MainWindow(QMainWindow):
         self.switch_view(7)
         self.network_page.focus_filter()
 
+    def add_google_drive(self):
+        self.switch_view(7)
+        self.network_page.add_gdrive()
+
     def connect_server(self, url: str):
         from ..core import devices
         from .state import places_store
@@ -1701,12 +1706,17 @@ class MainWindow(QMainWindow):
                                 f"{fmt.size(total)} will be deleted permanently. This cannot be undone.",
                                 "Delete permanently", permanent=True):
                 return
-        done = [p for p in paths if fileops.delete(p)]
-        if done:
-            self.on_paths_removed(done)
-            self.toast(f"{len(done)} item(s) deleted permanently", "ok")
-        if len(done) < len(paths):
-            self.toast(f"{len(paths) - len(done)} item(s) could not be deleted (permissions?)", "error")
+        self.busy_spinner.start()
+
+        def finished(done):     # in the background: on a network drive every file is a request
+            self.busy_spinner.stop()
+            if done:
+                self.on_paths_removed(done)
+                self.toast(f"{len(done)} item(s) deleted permanently", "ok")
+            if len(done) < len(paths):
+                self.toast(f"{len(paths) - len(done)} item(s) could not be deleted (permissions?)", "error")
+        run_task(lambda **_: [p for p in paths if fileops.delete(p)], on_done=finished,
+                 on_fail=lambda m: (self.busy_spinner.stop(), self.toast(f"Could not delete: {m}", "error")))
 
     def on_paths_removed(self, paths):
         self._note_change("removed", paths)
@@ -3123,6 +3133,7 @@ class MainWindow(QMainWindow):
             Command("Discard Pile", "pile", lambda: self.switch_view(6), "7", "delete marked"),
             Command("Tools …", "grid", self.sidebar.toggle_tools, "", "tools menu clean duplicates virus popup"),
             Command("Network", "globe", lambda: self.switch_view(7), "8", "smb sftp server share connect"),
+            Command("Add Google Drive …", "cloud", self.add_google_drive, "", "google drive cloud rclone mount"),
             Command("Shelf", "shelf", lambda: self.switch_view(8), "9", "collect gather basket clipboard"),
             Command("Put on / Take off the Shelf", "shelf", self.toggle_shelf, "S", "collect gather add"),
             Command("Copy Shelf Here", "copy", lambda: self.shelf_here(False), "Ctrl Shift V", "shelf paste"),
@@ -3363,7 +3374,7 @@ class MainWindow(QMainWindow):
             if shift:
                 paths = self.selected_paths()
                 if paths:
-                    self.delete_paths(paths)
+                    self.delete_paths(paths, confirm=False)
             else:
                 self.pile_selected()
             return True

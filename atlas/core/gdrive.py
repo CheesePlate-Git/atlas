@@ -36,9 +36,10 @@ def remotes() -> dict[str, str]:
     return out
 
 
-def add(name: str, cancel=None):
+def add(name: str, cancel=None, client_id: str = "", client_secret: str = ""):
     """Create a Google Drive remote. rclone opens Google's sign-in in the browser and waits until you have
-    allowed access there. A drive remote of that name that already exists is reused."""
+    allowed access there. A drive remote of that name that already exists is reused. Without your own
+    client_id rclone uses its shared one, which Google throttles hard (and is retiring)."""
     if not NAME_RE.match(name):
         raise OSError("Use letters, digits, spaces and . _ - + @ for the name")
     kind = remotes().get(name)
@@ -46,7 +47,8 @@ def add(name: str, cancel=None):
         return
     if kind:
         raise OSError(f"rclone already has a remote “{name}” of type {kind} – pick another name")
-    p = subprocess.Popen(["rclone", "config", "create", name, "drive", "scope=drive"],
+    own = [f"client_id={client_id}", f"client_secret={client_secret}"] if client_id else []
+    p = subprocess.Popen(["rclone", "config", "create", name, "drive", "scope=drive", *own],
                          stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     end = time.monotonic() + 600
     while p.poll() is None:
@@ -73,8 +75,9 @@ def mount(name: str, path: str):
     os.makedirs(path, exist_ok=True)
     log = log_file(name)
     start = os.path.getsize(log) if os.path.exists(log) else 0
-    r = subprocess.run(["rclone", "mount", f"{name}:", path, "--vfs-cache-mode", "full", "--daemon",
-                        "--log-file", log, "--log-level", "NOTICE"],
+    # folder listings stay cached (Drive reports changes by polling), so browsing doesn't wait for Google each time
+    r = subprocess.run(["rclone", "mount", f"{name}:", path, "--vfs-cache-mode", "full", "--dir-cache-time", "1000h",
+                        "--daemon", "--log-file", log, "--log-level", "NOTICE"],
                        capture_output=True, text=True, timeout=90, stdin=subprocess.DEVNULL)
     if r.returncode != 0:
         try:

@@ -142,6 +142,21 @@ def network_mounts() -> list[tuple[str, str, str]]:
     return out
 
 
+def on_network(path: str) -> bool:
+    """True for a path on a mounted network file system (SMB, SFTP, Google Drive …), where a read can take long."""
+    return any(path == mp or path.startswith(mp.rstrip("/") + "/") for mp, _fs, _src in network_mounts())
+
+
+def warm(path: str, limit: int = 64 << 20):
+    """Read a file once (up to `limit` bytes) in the background, so the mount has it cached before the UI reads it."""
+    try:
+        with open(path, "rb") as fh:
+            while limit > 0 and (b := fh.read(min(1 << 20, limit))):
+                limit -= len(b)
+    except OSError:
+        pass
+
+
 def can_mount_network() -> dict:
     return {"gio": bool(shutil.which("gio")) and os.path.isdir("/usr/lib/gvfs"),
             "sshfs": bool(shutil.which("sshfs"))}

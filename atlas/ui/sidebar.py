@@ -501,6 +501,7 @@ class Sidebar(QFrame):
     serverConnect = Signal(str)                 # url
     networkDisconnect = Signal(str, str)        # mount point, fstype
     cloudConnect = Signal(str)                  # a Google Drive that isn't mounted: its rclone remote
+    addCloudRequested = Signal()                # "Add Google Drive …"
 
     def __init__(self):
         super().__init__()
@@ -612,7 +613,7 @@ class Sidebar(QFrame):
         self.network.setContextMenuPolicy(Qt.CustomContextMenu)
         self.network.customContextMenuRequested.connect(self._net_menu)
         self.net_sec = Section("network", "NETWORK", self.network,
-                               ("plus", "Connect to a server  (smb://, sftp:// …)", self.connectRequested.emit))
+                               ("plus", "Connect to a server or add a Google Drive", self._net_add_menu))
 
         body = QWidget()
         bl = QVBoxLayout(body)
@@ -860,6 +861,14 @@ class Sidebar(QFrame):
         else:
             self.viewActivated.emit(7)
 
+    def _net_add_menu(self):
+        from PySide6.QtGui import QCursor
+        from PySide6.QtWidgets import QMenu
+        m = QMenu(self)
+        m.addAction(icons.icon("link"), "Connect to Server …", self.connectRequested.emit)
+        m.addAction(icons.icon("cloud"), "Add Google Drive …", self.addCloudRequested.emit)
+        m.exec(QCursor.pos())
+
     def _net_eject(self, it):
         net = it.data(ROLE_NET) or ()
         if net and net[0] == "mount":
@@ -883,6 +892,7 @@ class Sidebar(QFrame):
         if net and net[0] == "browse":
             m.addAction(icons.icon("globe"), "Browse Network", lambda: self.viewActivated.emit(7))
             m.addAction(icons.icon("link"), "Connect to Server …", self.connectRequested.emit)
+            m.addAction(icons.icon("cloud"), "Add Google Drive …", self.addCloudRequested.emit)
         elif net and net[0] == "cloud":
             m.addAction(icons.icon("link"), "Connect", lambda: self.cloudConnect.emit(net[1]))
             m.addAction(icons.icon("globe"), "Manage in Network", lambda: self.viewActivated.emit(7))

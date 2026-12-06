@@ -10,7 +10,7 @@ from PySide6.QtGui import QImageReader, QPixmap
 from PySide6.QtWidgets import (QSizePolicy, QFrame, QGridLayout, QHBoxLayout, QLabel, QPushButton, QScrollArea, QVBoxLayout,
                                QWidget)
 
-from ..core import fmt, preview, thumbs
+from ..core import devices, fmt, preview, thumbs
 from ..core.model import Node
 from . import icons, theme
 from .models import display_name
@@ -229,24 +229,14 @@ class Inspector(QFrame):
         self.text_preview.hide()
         self._thumb_for = None
         show = self.main.settings.value("content_preview", True, type=bool)
-        if show and not is_dir and cat != "Images" and preview.is_text_candidate(node.name, node.lsize):
-            t = preview.text_snippet(path, max_lines=16)
-            if t:
-                self.text_preview.setText("\n".join(l[:60] for l in t.splitlines()))
-                self.text_preview.show()
-        if show and cat == "Images" and node.lsize < 40_000_000:
-            reader = QImageReader(path)
-            reader.setAutoTransform(True)
-            sz = reader.size()
-            if sz.isValid() and sz.width() > 0:
-                sz.scale(262 * 2, 180 * 2, Qt.KeepAspectRatio)
-                reader.setScaledSize(sz)
-                img = reader.read()
-                if not img.isNull():
-                    pm = QPixmap.fromImage(img)
-                    pm.setDevicePixelRatio(2)
-                    self.preview.setPixmap(pm)
-                    self.preview.show()
+        wants = show and not is_dir and (node.lsize < 40_000_000 if cat == "Images"
+                                         else preview.is_text_candidate(node.name, node.lsize))
+        if wants and devices.on_network(path):
+            # read it in the background first: on a network drive that's a download
+            run_task(lambda progress=None, cancel=None: devices.warm(path, 40_000_000),
+                     on_done=lambda _: self.node is node and self._content_preview(node, path, cat))
+        elif wants:
+            self._content_preview(node, path, cat)
 
         if show and not is_dir and thumbs.supported(node.name):
             self._thumb_for = path
@@ -265,6 +255,26 @@ class Inspector(QFrame):
         self.children_lbl.setVisible(bool(kids))
         for c in kids:
             self.children_box.addWidget(ChildRow(c, self._child_clicked))
+
+    def _content_preview(self, node, path, cat):
+        if cat != "Images" and preview.is_text_candidate(node.name, node.lsize):
+            t = preview.text_snippet(path, max_lines=16)
+            if t:
+                self.text_preview.setText("\n".join(l[:60] for l in t.splitlines()))
+                self.text_preview.show()
+        if cat == "Images" and node.lsize < 40_000_000:
+            reader = QImageReader(path)
+            reader.setAutoTransform(True)
+            sz = reader.size()
+            if sz.isValid() and sz.width() > 0:
+                sz.scale(262 * 2, 180 * 2, Qt.KeepAspectRatio)
+                reader.setScaledSize(sz)
+                img = reader.read()
+                if not img.isNull():
+                    pm = QPixmap.fromImage(img)
+                    pm.setDevicePixelRatio(2)
+                    self.preview.setPixmap(pm)
+                    self.preview.show()
 
     def _thumb_done(self, res):
         path, png = res

@@ -57,7 +57,8 @@ from other apps Atlas asks.
 
 **No trash**: deleting goes through the **Discard Pile** instead. `Del` or `x` puts things on it, nothing is
 gone until you press *Delete permanently* on the pile; *Clear pile* takes everything off it again. While something is on the pile, the Overview header shows a
-*Delete Pile* button with the count and size – it deletes all of it (after asking).
+*Delete Pile* button with the count and size – it deletes all of it (after asking). `Shift+Del` deletes
+permanently without asking: the selection, or on the pile page the whole pile.
 
 **The sidebar** has three sections; click a heading to fold it (Atlas remembers).
 
@@ -234,8 +235,15 @@ Right-click it in the Network view to turn *Connect When Atlas Starts* on or off
 add several accounts, each with its own folder.
 
 The mount uses rclone's full VFS cache, so files open like local ones; the mount keeps running after
-Atlas closes until you disconnect or log out. Scanning a large drive is slow, since every folder is a
-request to Google. rclone's log: `~/.cache/atlas-files/rclone-<name>.log`.
+Atlas closes until you disconnect or log out. Folder listings stay cached (Drive reports changes), and
+previews of files on any network drive are read in the background first, so Atlas doesn't freeze while
+a file downloads. rclone's log: `~/.cache/atlas-files/rclone-<name>.log`.
+
+**Use your own client ID.** Without one, rclone uses its shared Google client, which Google throttles
+hard (listing a folder can take 20 s or more) and is retiring. Create one as described in
+[rclone's guide](https://rclone.org/drive/#making-your-own-client-id) and enter the client ID and
+secret in the *Add Google Drive* dialog. For a drive you already added, remove it and add it again
+with the ID.
 
 ## Data
 
