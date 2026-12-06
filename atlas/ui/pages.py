@@ -2,11 +2,12 @@
 from __future__ import annotations
 
 import os
+import re
 import time
 
 from PySide6.QtCore import QSize, Qt, QTimer
 from PySide6.QtGui import QBrush, QColor, QFont, QGuiApplication
-from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QCheckBox, QComboBox, QFileDialog, QFrame,
+from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QCheckBox, QComboBox, QDialog, QFileDialog, QFrame,
                                QHeaderView, QLabel, QMenu, QProgressBar, QPushButton, QRadioButton, QSplitter,
                                QStackedWidget, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
@@ -1513,15 +1514,21 @@ class NetworkPage(Page):
 
     def __init__(self, main):
         super().__init__(main)
-        from ..core import devices
+        from ..core import devices, gdrive
+        from .state import places_store
         self.devices = devices
+        self.gdrive = gdrive
+        self.store = places_store()
         self.task = None
-        self.header = PageHeader("Network", "Mounted network locations, file servers found on your network, and "
-                                 "connecting to a server.", "globe")
+        self.signin = None          # the Google sign-in in progress
+        self.header = PageHeader("Network", "Mounted network locations, your Google Drives, file servers found on "
+                                 "your network, and connecting to a server.", "globe")
         self.btn_refresh = button("Search again", "refresh", shortcut="R", on_click=self.refresh)
+        self.btn_gdrive = button("Add Google Drive …", "cloud", shortcut="G", on_click=self.add_gdrive)
         self.spinner = Spinner()
         self.spinner.hide()
         self.header.actions.addWidget(self.spinner)
+        self.header.actions.addWidget(self.btn_gdrive)
         self.header.actions.addWidget(self.btn_refresh)
 
         self.url = QLineEditWithEnter(self.connect)
@@ -1542,6 +1549,8 @@ class NetworkPage(Page):
 
         self.tree = make_tree(["Location", "Type", "Address"], [110, 260])
         self.tree.itemActivated.connect(lambda it, _c: self._activate(it))
+        self.tree.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.tree.customContextMenuRequested.connect(self._menu)
         self.status = label("", "Muted")
 
         body = QWidget()
@@ -1553,6 +1562,8 @@ class NetworkPage(Page):
         lay.addWidget(self.header)
         lay.addWidget(body, 1)
         self._services = []
+        self._need_rclone = False   # you tried to use Google Drive without rclone: say how to install it
+        self.store.changed.connect(lambda: self.isVisible() and self._fill())
 
     def main_view(self):
         return self.tree
@@ -1562,14 +1573,24 @@ class NetworkPage(Page):
         self.url.selectAll()
 
     def on_show(self):
-        caps = self.devices.can_mount_network()
-        ok = caps["gio"] or caps["sshfs"]
-        self.banner.setVisible(not ok)
-        self.banner_text.setText("Atlas can list servers on your network, but to open network shares it needs "
-                                 "the GVFS backends (SMB/Windows shares, SFTP, WebDAV) or sshfs. Install them once:")
+        self._update_banner()
         self._fill()
         if self.task is None and not self._services:
             self.refresh()
+
+    def _update_banner(self):
+        caps = self.devices.can_mount_network()
+        texts, pkgs = [], []
+        if not (caps["gio"] or caps["sshfs"]):
+            texts.append("Atlas can list servers on your network, but to open network shares it needs the GVFS "
+                         "backends (SMB/Windows shares, SFTP, WebDAV) or sshfs.")
+            pkgs += ["gvfs", "gvfs-smb", "sshfs"]
+        if (self._need_rclone or self.store.clouds) and not self.gdrive.available():
+            texts.append("Google Drive needs rclone.")
+            pkgs.append("rclone")
+        self.banner.setVisible(bool(pkgs))
+        self.banner_text.setText(" ".join(texts) + " Install once:")
+        self.banner_cmd.setText("sudo pacman -S " + " ".join(pkgs))
 
     def refresh(self):
         if self.task is not None:
@@ -1591,7 +1612,9 @@ class NetworkPage(Page):
         self.tree.clear()
         bold = QFont(theme.FONT)
         bold.setWeight(QFont.DemiBold)
-        mounts = self.devices.network_mounts()
+        all_mounts = self.devices.network_mounts()
+        clouds = {c["path"] for c in self.store.clouds}
+        mounts = [m for m in all_mounts if m[0] not in clouds]
         sec1 = QTreeWidgetItem(["Mounted", "", ""])
         sec1.setFont(0, bold)
         sec1.setFlags(Qt.ItemIsEnabled)
@@ -1619,10 +1642,28 @@ class NetworkPage(Page):
             e.setForeground(0, QBrush(QColor(theme.TEXT3)))
             e.setFlags(Qt.ItemIsEnabled)
             sec2.addChild(e)
+        sec3 = QTreeWidgetItem(["Google Drive", "", ""])
+        sec3.setFont(0, bold)
+        sec3.setFlags(Qt.ItemIsEnabled)
+        on = {mp for mp, fs, _ in all_mounts if fs == "fuse.rclone"}
+        for c in self.store.clouds:
+            it = QTreeWidgetItem([c["remote"], "Connected" if c["path"] in on else "Not connected",
+                                  fmt.home_short(c["path"]) + (" · connects when Atlas starts" if c["auto"] else "")])
+            it.setIcon(0, icons.icon("cloud", theme.ACCENT if c["path"] in on else theme.TEXT2, 16))
+            it.setData(0, Qt.UserRole, ("cloud", c["remote"]))
+            it.setToolTip(0, "Enter: open · right-click: connect, disconnect, remove")
+            sec3.addChild(it)
+        if not self.store.clouds:
+            e = QTreeWidgetItem(["Add Google Drive … (G) – sign in with Google in your browser", "", ""])
+            e.setForeground(0, QBrush(QColor(theme.TEXT3)))
+            e.setData(0, Qt.UserRole, ("add", ""))
+            sec3.addChild(e)
         self.tree.addTopLevelItem(sec1)
+        self.tree.addTopLevelItem(sec3)
         self.tree.addTopLevelItem(sec2)
         sec1.setExpanded(True)
         sec2.setExpanded(True)
+        sec3.setExpanded(True)
         n = len(self._services)
         self.status.setText(f"{len(mounts)} mounted · {n} file server{'s' if n != 1 else ''} found")
         first = sec1.child(0) if mounts else (sec2.child(0) if self._services else None)
@@ -1636,6 +1677,10 @@ class NetworkPage(Page):
         kind, val = data
         if kind == "path":
             self.main.goto_path(val)
+        elif kind == "cloud":
+            self.mount_cloud(val)
+        elif kind == "add":
+            self.add_gdrive()
         else:
             self.url.setText(val)
             self.url.setFocus()
@@ -1668,11 +1713,212 @@ class NetworkPage(Page):
             self.main.toast(msg, "error", ms=7000)
         run_task(work, on_done=done, on_fail=fail)
 
+    # ------------------------------------------------------------ Google Drive
+    def _rclone_missing(self) -> bool:
+        if self.gdrive.available():
+            return False
+        self._need_rclone = True
+        self._update_banner()
+        self.main.toast(f"Google Drive needs rclone – install it once:  {self.gdrive.INSTALL}", "error", ms=8000)
+        return True
+
+    def _cloud_mounted(self, path: str) -> bool:
+        return any(mp == path and fs == "fuse.rclone" for mp, fs, _ in self.devices.network_mounts())
+
+    def add_gdrive(self):
+        if self.signin is not None:
+            self.signin.cancel()
+            return
+        if self._rclone_missing():
+            return
+        names = {c["remote"] for c in self.store.clouds}
+        dlg = AddGoogleDriveDialog(self, names)
+        if not dlg.exec():
+            return
+        name, path, auto = dlg.values()
+        self.spinner.start()
+        self.btn_gdrive.setText("Cancel sign-in")
+        self.status.setText("Sign in with Google in your browser and allow access – Atlas waits here …")
+
+        def finish():
+            self.signin = None
+            self.spinner.stop()
+            self.btn_gdrive.setText("Add Google Drive …")
+
+        def done(_):
+            finish()
+            self.store.add_cloud(name, path, auto)
+            self.mount_cloud(name)
+
+        def fail(msg):
+            finish()
+            msg = "Sign-in cancelled" if msg == "cancelled" else msg
+            self.status.setText(msg)
+            self.main.toast(f"Could not add Google Drive: {msg}", "error", ms=8000)
+        self.signin = run_task(lambda progress=None, cancel=None: self.gdrive.add(name, cancel),
+                               on_done=done, on_fail=fail)
+
+    def mount_cloud(self, remote: str, open_after: bool = True):
+        c = self.store.cloud(remote)
+        if c is None or self._rclone_missing():
+            return
+        if self._cloud_mounted(c["path"]):
+            if open_after:
+                self.main.goto_path(c["path"])
+            return
+        self.status.setText(f"Connecting {remote} …")
+        self.spinner.start()
+
+        def done(_):
+            self.spinner.stop()
+            self.main.refresh_drives()
+            self._fill()
+            if open_after:
+                self.main.goto_path(c["path"])
+
+        def fail(msg):
+            self.spinner.stop()
+            self.status.setText(f"{remote}: {msg}")
+            self.main.toast(f"Could not connect {remote}: {msg}", "error", ms=8000)
+        run_task(lambda **_: self.gdrive.mount(remote, c["path"]), on_done=done, on_fail=fail)
+
+    def automount(self):
+        """At start: connect the Google Drives you marked “Connect when Atlas starts”."""
+        auto = [c for c in self.store.clouds if c["auto"]]
+        if auto and not self._rclone_missing():
+            for c in auto:
+                self.mount_cloud(c["remote"], open_after=False)
+
+    def unmount_cloud(self, remote: str):
+        c = self.store.cloud(remote)
+        if c is not None and self._cloud_mounted(c["path"]):
+            self.main.disconnect_network(c["path"], "fuse.rclone")
+
+    def remove_cloud(self, remote: str):
+        c = self.store.cloud(remote)
+        if c is None or not self.main.confirm(
+                f"Remove {remote}?", "Atlas disconnects it and deletes rclone's sign-in for this Google account. "
+                "Your files on Google Drive are not touched.", "Remove"):
+            return
+        mounted = self._cloud_mounted(c["path"])
+        if mounted:
+            self.main._release_path(c["path"])
+
+        def work(progress=None, cancel=None):
+            if mounted:
+                self.devices.unmount_network(c["path"], "fuse.rclone")
+            if self.gdrive.available() and remote in self.gdrive.remotes():
+                self.gdrive.remove(remote)
+            try:
+                os.rmdir(c["path"])     # only if empty – never deletes files
+            except OSError:
+                pass
+
+        def done(_):
+            self.store.remove_cloud(remote)
+            self.main.refresh_drives()
+            self._fill()
+            self.main.toast(f"{remote} removed – your files on Google Drive are untouched", "ok")
+        run_task(work, on_done=done,
+                 on_fail=lambda m: self.main.toast(f"Could not remove {remote}: {m}", "error", ms=8000))
+
+    def _menu(self, pos):
+        it = self.tree.itemAt(pos)
+        data = it.data(0, Qt.UserRole) if it is not None else None
+        m = QMenu(self)
+        if data and data[0] == "cloud":
+            remote = data[1]
+            c = self.store.cloud(remote)
+            if self._cloud_mounted(c["path"]):
+                m.addAction(icons.icon("folder"), "Open", lambda: self.mount_cloud(remote))
+                m.addAction(icons.icon("eject"), "Disconnect", lambda: self.unmount_cloud(remote))
+            else:
+                m.addAction(icons.icon("link"), "Connect", lambda: self.mount_cloud(remote))
+            a = m.addAction("Connect When Atlas Starts")
+            a.setCheckable(True)
+            a.setChecked(c["auto"])
+            a.toggled.connect(lambda on: self.store.set_cloud_auto(remote, on))
+            m.addSeparator()
+            m.addAction(icons.icon("x"), "Remove Google Drive …", lambda: self.remove_cloud(remote))
+        else:
+            m.addAction(icons.icon("cloud"), "Add Google Drive …", self.add_gdrive)
+        m.exec(self.tree.viewport().mapToGlobal(pos))
+
     def handle_key(self, key, mods, text):
         if text == "r":
             self.refresh()
             return True
+        if text == "g":
+            self.add_gdrive()
+            return True
+        if key == Qt.Key_Delete and not mods:
+            it = self.tree.currentItem()
+            data = it.data(0, Qt.UserRole) if it is not None else None
+            if data and data[0] == "cloud":
+                self.remove_cloud(data[1])
+                return True
         return False
+
+
+class AddGoogleDriveDialog(QDialog):
+    """Name, folder and “connect at start” for a new Google Drive. The sign-in itself happens in the browser."""
+
+    def __init__(self, parent, taken: set[str]):
+        super().__init__(parent)
+        self.setWindowTitle("Add Google Drive")
+        name = "Google Drive"
+        n = 2
+        while name in taken:
+            name = f"Google Drive {n}"
+            n += 1
+        self.name = _QLineEdit(name)
+        self.path = _QLineEdit()
+        self._auto_path = True
+        self.name.textChanged.connect(self._name_changed)
+        self.path.textEdited.connect(lambda _: setattr(self, "_auto_path", False))
+        self._name_changed(name)
+        pick = button("Choose …", "folder", on_click=self._pick)
+        self.auto = QCheckBox("Connect when Atlas starts")
+        self.auto.setChecked(True)
+        self.error = label("", "Muted", wrap=True)
+        self.taken = taken
+        ok = button("Sign in with Google …", "cloud", "primary", on_click=self._ok)
+        ok.setDefault(True)
+        cancel = button("Cancel", on_click=self.reject)
+        self.setLayout(vbox(
+            label("Your browser opens Google's sign-in. Allow access there, then the drive appears as a folder. "
+                  "rclone keeps the sign-in; Atlas never sees your password.", "Muted", wrap=True),
+            label("Name"), self.name, label("Folder"), hbox(self.path, pick), self.auto, self.error,
+            hbox(None, cancel, ok), spacing=8, margins=(18, 16, 18, 16)))
+        self.resize(480, self.sizeHint().height())
+
+    def _name_changed(self, name):
+        if self._auto_path:
+            self.path.setText(os.path.join(os.path.expanduser("~"), re.sub(r"[^\w.-]", "", name) or "GoogleDrive"))
+
+    def _pick(self):
+        d = QFileDialog.getExistingDirectory(self, "Folder for the drive", os.path.expanduser("~"))
+        if d:
+            self.path.setText(d)
+            self._auto_path = False
+
+    def values(self):
+        return self.name.text().strip(), os.path.abspath(os.path.expanduser(self.path.text().strip())), \
+            self.auto.isChecked()
+
+    def _ok(self):
+        from ..core import gdrive
+        name, path, _ = self.values()
+        if not gdrive.NAME_RE.match(name):
+            self.error.setText("Use letters, digits, spaces and . _ - + @ for the name.")
+        elif name in self.taken:
+            self.error.setText(f"There already is a drive called “{name}”.")
+        elif os.path.isdir(path) and os.listdir(path):
+            self.error.setText("That folder isn't empty – pick an empty or new folder.")
+        elif os.path.exists(path) and not os.path.isdir(path):
+            self.error.setText("That's a file – pick a folder.")
+        else:
+            self.accept()
 
 
 from PySide6.QtWidgets import QLineEdit as _QLineEdit

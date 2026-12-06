@@ -31,7 +31,8 @@ ROLE_HINT = Qt.UserRole + 3
 ROLE_ACTIVE = Qt.UserRole + 4
 ROLE_DEV = Qt.UserRole + 5
 ROLE_EJECT = Qt.UserRole + 6
-ROLE_NET = Qt.UserRole + 7        # network rows: ("mount", path, fstype, url) | ("server", url) | ("browse",)
+ROLE_NET = Qt.UserRole + 7        # network rows: ("mount", path, fstype, url) | ("server", url) | ("cloud", remote)
+                                  # | ("browse",)
 ROLE_FADED = Qt.UserRole + 8      # a place that isn't there right now, a server that isn't connected
 
 
@@ -499,6 +500,7 @@ class Sidebar(QFrame):
     connectRequested = Signal()                 # "+" on Network: the connect field
     serverConnect = Signal(str)                 # url
     networkDisconnect = Signal(str, str)        # mount point, fstype
+    cloudConnect = Signal(str)                  # a Google Drive that isn't mounted: its rclone remote
 
     def __init__(self):
         super().__init__()
@@ -793,8 +795,11 @@ class Sidebar(QFrame):
         self.network.clear()
         saved = {server_key(s["url"]): s for s in self.store.servers}
         used = set()
+        clouds = {c["path"]: c for c in self.store.clouds}
         for mp, fs, src in self._mounts:
             title, kind, url = devices.describe_mount(mp, fs, src)
+            if fs == "fuse.rclone" and mp in clouds:
+                title, kind = clouds.pop(mp)["remote"], "Google Drive"
             key = server_key(url) if url else None
             srv = saved.get(key) if key else None
             if srv is not None:
@@ -802,7 +807,7 @@ class Sidebar(QFrame):
                 title = srv["title"] or title
             it = QListWidgetItem(title)
             it.setData(ROLE_PATH, mp)
-            it.setData(ROLE_ICON, "usb" if kind == "Phone" else "server")
+            it.setData(ROLE_ICON, {"Phone": "usb", "Google Drive": "cloud"}.get(kind, "server"))
             it.setData(ROLE_SUB, f"{kind} · connected")
             it.setData(ROLE_EJECT, True)
             it.setData(ROLE_NET, ("mount", mp, fs, url))
@@ -821,6 +826,14 @@ class Sidebar(QFrame):
             it.setData(ROLE_NET, ("server", srv["url"]))
             it.setToolTip(srv["url"])
             it.setFlags(it.flags() | Qt.ItemIsEditable)
+            self.network.addItem(it)
+        for c in clouds.values():       # Google Drives that aren't mounted
+            it = QListWidgetItem(c["remote"])
+            it.setData(ROLE_ICON, "cloud")
+            it.setData(ROLE_SUB, "Google Drive · click to connect")
+            it.setData(ROLE_FADED, True)
+            it.setData(ROLE_NET, ("cloud", c["remote"]))
+            it.setToolTip(c["path"])
             self.network.addItem(it)
         it = QListWidgetItem("Browse Network")
         it.setData(ROLE_PATH, 7)
@@ -842,6 +855,8 @@ class Sidebar(QFrame):
             self.placeActivated.emit(net[1])
         elif net[0] == "server":
             self.serverConnect.emit(net[1])
+        elif net[0] == "cloud":
+            self.cloudConnect.emit(net[1])
         else:
             self.viewActivated.emit(7)
 
@@ -868,6 +883,9 @@ class Sidebar(QFrame):
         if net and net[0] == "browse":
             m.addAction(icons.icon("globe"), "Browse Network", lambda: self.viewActivated.emit(7))
             m.addAction(icons.icon("link"), "Connect to Server …", self.connectRequested.emit)
+        elif net and net[0] == "cloud":
+            m.addAction(icons.icon("link"), "Connect", lambda: self.cloudConnect.emit(net[1]))
+            m.addAction(icons.icon("globe"), "Manage in Network", lambda: self.viewActivated.emit(7))
         elif net:
             url = self._net_url(it)
             saved = bool(url) and any(server_key(s["url"]) == server_key(url) for s in self.store.servers)

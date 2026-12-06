@@ -217,6 +217,26 @@ sudo pacman -S clamav && sudo freshclam
 Extra SHA-256 signatures can be added to `~/.local/share/atlas-files/signatures.txt`
 (`<sha256> <name>` per line).
 
+## Google Drive
+
+Atlas mounts Google Drive as a normal folder through [rclone](https://rclone.org). Install it once:
+
+```sh
+sudo pacman -S rclone
+```
+
+In the Network view (`8`) press *Add Google Drive …* (`G`), pick a name and an empty folder (default
+`~/GoogleDrive`), and sign in with Google in the browser that opens. rclone keeps the sign-in in
+`~/.config/rclone/rclone.conf`; Atlas never sees your password or token. The drive then shows under
+*Google Drive* in the Network view and in the sidebar: click to connect and open it, ⏏ to disconnect.
+Right-click it in the Network view to turn *Connect When Atlas Starts* on or off, or to remove it
+(`Delete`) – that disconnects it and deletes rclone's sign-in, your files on Google Drive stay. You can
+add several accounts, each with its own folder.
+
+The mount uses rclone's full VFS cache, so files open like local ones; the mount keeps running after
+Atlas closes until you disconnect or log out. Scanning a large drive is slow, since every folder is a
+request to Google. rclone's log: `~/.cache/atlas-files/rclone-<name>.log`.
+
 ## Data
 
 Settings: `~/.config/atlas-files/atlas.conf` · Quarantine, sort history: `~/.local/share/atlas-files/`

@@ -267,6 +267,7 @@ class Places(QObject):
         self.items: list[dict] = []      # {"path", "title", "icon"}
         self.custom = False
         self.servers: list[dict] = []    # {"url", "title"}
+        self.clouds: list[dict] = []     # Google Drives (rclone remotes): {"remote", "path", "auto"}
         s = settings()
         try:
             raw = s.value("sidebar/places", "")
@@ -292,6 +293,12 @@ class Places(QObject):
             self.servers = [{"url": d["url"], "title": d.get("title") or ""} for d in data if d.get("url")]
         except (ValueError, TypeError, KeyError):
             self.servers = []
+        try:
+            raw = s.value("sidebar/clouds", "[]")
+            data = json.loads(raw) if isinstance(raw, str) else []
+            self.clouds = [{"remote": d["remote"], "path": d["path"], "auto": bool(d.get("auto"))} for d in data]
+        except (ValueError, TypeError, KeyError):
+            self.clouds = []
 
     # ------------------------------------------------------------ places
     def _save(self):
@@ -366,6 +373,29 @@ class Places(QObject):
             if server_key(s["url"]) == key:
                 s["title"] = title.strip()
         self._save_servers()
+
+    # ------------------------------------------------------------ Google Drives
+    def cloud(self, remote: str) -> dict | None:
+        return next((c for c in self.clouds if c["remote"] == remote), None)
+
+    def _save_clouds(self):
+        settings().setValue("sidebar/clouds", json.dumps(self.clouds))
+        self.changed.emit()
+
+    def add_cloud(self, remote: str, path: str, auto: bool):
+        self.clouds = [c for c in self.clouds if c["remote"] != remote] + [
+            {"remote": remote, "path": path, "auto": auto}]
+        self._save_clouds()
+
+    def remove_cloud(self, remote: str):
+        self.clouds = [c for c in self.clouds if c["remote"] != remote]
+        self._save_clouds()
+
+    def set_cloud_auto(self, remote: str, auto: bool):
+        c = self.cloud(remote)
+        if c is not None:
+            c["auto"] = auto
+            self._save_clouds()
 
 
 def server_key(url: str) -> str:

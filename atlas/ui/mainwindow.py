@@ -189,6 +189,8 @@ class MainWindow(QMainWindow):
                       OrganizerPage(self), VirusPage(self), PilePage(self), NetworkPage(self), ShelfPage(self)]
         (self.cleanup_page, self.dup_page, self.large_page, self.org_page, self.virus_page, self.pile_page,
          self.network_page, self.shelf_page) = self.pages[1:]
+        self.sidebar.cloudConnect.connect(self.network_page.mount_cloud)
+        QTimer.singleShot(0, self.network_page.automount)   # once the window is built
         self.stack = QStackedWidget()
         for p in self.pages:
             self.stack.addWidget(p)
