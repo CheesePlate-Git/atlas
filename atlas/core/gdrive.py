@@ -76,9 +76,10 @@ def mount(name: str, path: str):
     log = log_file(name)
     start = os.path.getsize(log) if os.path.exists(log) else 0
     # folder listings stay cached (Drive reports changes by polling), so browsing doesn't wait for Google each time
+    # no pipes: the daemon would keep them open, and waiting for its output would never end
     r = subprocess.run(["rclone", "mount", f"{name}:", path, "--vfs-cache-mode", "full", "--dir-cache-time", "1000h",
                         "--daemon", "--log-file", log, "--log-level", "NOTICE"],
-                       capture_output=True, text=True, timeout=90, stdin=subprocess.DEVNULL)
+                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=90)
     if r.returncode != 0:
         try:
             with open(log, encoding="utf-8", errors="replace") as fh:
@@ -86,7 +87,7 @@ def mount(name: str, path: str):
                 tail = fh.read()
         except OSError:
             tail = ""
-        raise OSError(_last_error(tail + "\n" + r.stderr) or "rclone mount failed")
+        raise OSError(_last_error(tail) or "rclone mount failed")
 
 
 def remove(name: str):

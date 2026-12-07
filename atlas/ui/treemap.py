@@ -5,7 +5,7 @@ from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QImageReader, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import QWidget
 
-from ..core import fmt, preview
+from ..core import devices, fmt, preview
 from ..core.model import Node
 from . import icons, theme
 
@@ -146,7 +146,9 @@ class TreemapWidget(QWidget):
         self._budget[0] -= 1
         res = (None, None)
         cat = fmt.category(node.name)
-        if cat == "Images" and node.lsize < 25_000_000:
+        if devices.on_network(path):
+            pass    # painting must not wait for a network drive: no content preview there
+        elif cat == "Images" and node.lsize < 25_000_000:
             reader = QImageReader(path)
             reader.setAutoTransform(True)
             sz = reader.size()

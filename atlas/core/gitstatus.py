@@ -15,8 +15,12 @@ def available() -> bool:
 
 
 def repo_root(path: str) -> str | None:
-    """The repository containing `path` (walks up looking for .git), cached."""
+    """The repository containing `path` (walks up looking for .git), cached. None on network drives, where
+    every check can wait for the server."""
+    from .devices import on_network
     path = os.path.abspath(path)
+    if on_network(path):
+        return None
     probe = []
     cur = path
     while True:

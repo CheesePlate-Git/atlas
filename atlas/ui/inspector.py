@@ -17,6 +17,27 @@ from .models import display_name
 from .widgets import ActionButton, ClickRow, Tile, hbox, label, run_task, vbox
 
 
+
+def access_owner(path: str, denied: bool) -> tuple[str, str]:
+    """("Read & write (drwxr-xr-x)", "hauke") for the details panel."""
+    try:
+        st = os.lstat(path)
+    except OSError:
+        st = None
+    if denied:
+        access = "No access"
+    elif os.access(path, os.W_OK):
+        access = "Read & write"
+    elif os.access(path, os.R_OK):
+        access = "Read only"
+    else:
+        access = "Limited"
+    try:
+        owner = pwd.getpwuid(st.st_uid).pw_name if st else "—"
+    except KeyError:
+        owner = str(st.st_uid)
+    return access + (f" ({stat.filemode(st.st_mode)})" if st else ""), owner
+
 class ChildRow(ClickRow):
     def __init__(self, node: Node, on_click):
         super().__init__()
@@ -185,10 +206,6 @@ class Inspector(QFrame):
         self.t_parent.set(fmt.pct(node.size / parent.size) if parent is not None and parent.size else "—")
         self.t_scan.set(fmt.pct(node.size / tree.size) if tree is not None and tree.size and node.root() is tree else "—")
 
-        try:
-            st = os.lstat(path)
-        except OSError:
-            st = None
         mv = lambda k, v: self.meta_rows[k][1].setText(v)  # noqa: E731
         mv("Kind", fmt.kind_label(node.name, is_dir, node.is_link))
         mv("Logical Size", fmt.size(node.lsize))
@@ -196,20 +213,16 @@ class Inspector(QFrame):
         mv("Parent", display_name(parent) if parent is not None else fmt.home_short(os.path.dirname(path)))
         mv("Modified", fmt.date(node.mtime))
         mv("Last Used", fmt.ago(node.last_used))
-        if node.denied:
-            access = "No access"
-        elif os.access(path, os.W_OK):
-            access = "Read & write"
-        elif os.access(path, os.R_OK):
-            access = "Read only"
+        inside = self.main.archive_of(path) is not None if hasattr(self.main, "archive_of") else False
+        if devices.on_network(path):    # a stat there can wait for the server: look it up in the background
+            mv("Access", "…")
+            mv("Owner", "…")
+            run_task(lambda progress=None, cancel=None: access_owner(path, node.denied),
+                     on_done=lambda r: self.node is node and not inside and (mv("Access", r[0]), mv("Owner", r[1])))
         else:
-            access = "Limited"
-        mv("Access", access + (f" ({stat.filemode(st.st_mode)})" if st else ""))
-        try:
-            owner = pwd.getpwuid(st.st_uid).pw_name if st else "—"
-        except KeyError:
-            owner = str(st.st_uid)
-        mv("Owner", owner)
+            access, owner = access_owner(path, node.denied)
+            mv("Access", access)
+            mv("Owner", owner)
         self.meta.setRowMinimumHeight(4, 30 if is_dir else 0)
         self.meta_rows["Contents"][0].setVisible(is_dir)
         self.meta_rows["Contents"][1].setVisible(is_dir)
@@ -218,7 +231,6 @@ class Inspector(QFrame):
         in_pile = self.main.pile.contains(path)
         self.b_pile.text_label.setText("Remove from Discard Pile" if in_pile else "Add to Discard Pile")
         self.b_zoom.setVisible(is_dir)
-        inside = self.main.archive_of(path) is not None if hasattr(self.main, "archive_of") else False
         if inside:
             mv("Access", "Read-only · inside archive")
             mv("Owner", "—")
