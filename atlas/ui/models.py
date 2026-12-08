@@ -126,7 +126,9 @@ class NodeTableModel(QAbstractTableModel):
 
     def _arranged(self) -> list:
         rows = self._all
-        if self.query is not None:
+        if self.needle.startswith("?"):          # search inside files: the hits all come as deep rows
+            rows = []
+        elif self.query is not None:
             match = self.query.match
             low = self._lower_name
             rows = [n for n in rows if match(n, low(n))]

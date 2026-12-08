@@ -127,6 +127,37 @@ def apps_for(mimes: list[str]) -> list[App]:
     return out
 
 
+def from_file(path: str) -> App | None:
+    """A .desktop file anywhere (e.g. on the desktop or in Downloads) as an App, if it describes an application."""
+    e = _parse(path)
+    if not e or e.get("Type", "Application") != "Application" or not e.get("Exec"):
+        return None
+    name = os.path.basename(path)
+    return App(id=name, path=path, name=e.get("Name", name[:-8]), exec=e["Exec"], icon=e.get("Icon", ""),
+               terminal=e.get("Terminal", "").lower() == "true")
+
+
+def exec_args(app: App, paths: list[str]) -> list[str] | None:
+    """The Exec line as argv, with the field codes expanded (None if it can't be parsed)."""
+    import shlex
+    try:
+        parts = shlex.split(app.exec)
+    except ValueError:
+        return None
+    args = []
+    for p in parts:
+        if p in ("%f", "%u"):
+            if paths:
+                args.append(paths[0])
+        elif p in ("%F", "%U"):
+            args.extend(paths)
+        elif p in ("%i", "%c", "%k"):
+            continue
+        else:
+            args.append(p.replace("%%", "%"))
+    return args
+
+
 def launch(app: App, paths: list[str]) -> bool:
     """Launch an app with files. Uses `gio launch`, which handles Exec field codes."""
     if shutil.which("gio"):
@@ -137,21 +168,9 @@ def launch(app: App, paths: list[str]) -> bool:
         except OSError:
             pass
     # fallback: expand the Exec line ourselves
-    import shlex
-    try:
-        parts = shlex.split(app.exec)
-    except ValueError:
+    args = exec_args(app, paths)
+    if not args:
         return False
-    args = []
-    for p in parts:
-        if p in ("%f", "%u"):
-            args.append(paths[0] if paths else "")
-        elif p in ("%F", "%U"):
-            args.extend(paths)
-        elif p in ("%i", "%c", "%k"):
-            continue
-        else:
-            args.append(p.replace("%%", "%"))
     try:
         subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
         return True

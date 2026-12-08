@@ -220,7 +220,8 @@ class ExplorerPage(QWidget):
 
         self.filter = FilterEdit("Filter current contents   /", self.table)
         self.filter.setToolTip("Words match names – from two letters on also in all subfolders.\n"
-                               "ext:lua,py   type:image   >100M  <4K   today  7d  2w  >1y   dir:  file:")
+                               "ext:lua,py   type:image   >100M  <4K   today  7d  2w  >1y   dir:  file:\n"
+                               "?text  searches inside the files below this folder")
         self.filter.textChanged.connect(self._apply_filter)
         self._deep_timer = QTimer(self, singleShot=True, interval=150, timeout=self._deep_matches)
         self._deep_gen = 0
@@ -348,13 +349,13 @@ class ExplorerPage(QWidget):
         if n:
             self.btn_pile.setText(f"Delete Pile · {n} · {fmt.size(pile.total)}")
             self.btn_pile.setToolTip(f"Permanently delete the {n} item{'s' if n != 1 else ''} on the discard pile "
-                                     f"(asks first). Open the pile with 7 to review it.")
+                                     f"(no confirmation). Open the pile with 7 to review it.")
 
     def _delete_pile(self):
         self.main.pile.prune()          # drop entries that are already gone
         paths = list(self.main.pile.items)
         if paths:
-            self.main.delete_paths(paths)
+            self.main.delete_paths(paths, confirm=False)   # the pile is the confirmation
 
     # ------------------------------------------------------------ page api
     def on_show(self):
@@ -727,7 +728,10 @@ class ExplorerPage(QWidget):
         self.model.set_deep([])
         self._deep_gen += 1
         q = self.model.query
-        if q is not None and (q.has_ops or sum(len(w) for w in q.words) >= 2):
+        if self._content_pattern() is not None:
+            if len(self._content_pattern()) >= 2:
+                self._deep_timer.start()
+        elif q is not None and (q.has_ops or sum(len(w) for w in q.words) >= 2):
             self._deep_timer.start()      # matches in subfolders come a moment later, so typing stays instant
         self.table.scrollToTop()
         if self.proxy.rowCount():
@@ -736,8 +740,16 @@ class ExplorerPage(QWidget):
 
     DEEP_LIMIT = 300
 
+    def _content_pattern(self) -> str | None:
+        """The text after "?" when the filter searches inside files, else None."""
+        t = self.filter.text().strip()
+        return t[1:].strip() if t.startswith("?") else None
+
     def _deep_matches(self):
         """Fill in filter matches from all subfolders of the shown folder (in the background)."""
+        if self._content_pattern() is not None:
+            self._content_matches()
+            return
         from ..core import query
         q = self.model.query
         idx = self.main.search_index
@@ -752,6 +764,35 @@ class ExplorerPage(QWidget):
         def work(progress=None, cancel=None):
             return query.deep_matches(idx, node, q, hidden, self.DEEP_LIMIT, cancel)
 
+        self._deep_task = run_task(work, on_done=lambda hits, g=gen, n=node: self._deep_done(g, n, hits))
+
+    def _content_matches(self):
+        """"?text": files below the shown folder whose contents contain the text (ripgrep, else grep)."""
+        from ..core import grep
+        pattern, node, ws = self._content_pattern(), self.node, self.main.ws
+        if not pattern or node is None or (ws is not None and ws.archive):
+            return
+        cmd = grep.command(pattern, node.path(), files_only=True)
+        if cmd is None:
+            self.count_lbl.setText("ripgrep or grep is needed")
+            return
+        if self._deep_task is not None:
+            self._deep_task.cancel()
+        gen, hidden = self._deep_gen, self.show_hidden
+        base = node.path().rstrip(os.sep) + os.sep
+
+        def work(progress=None, cancel=None):
+            hits = []
+            for p in sorted(grep.matching_files(cmd, self.DEEP_LIMIT, cancel)):
+                rel = p[len(base):]
+                if not hidden and (rel.startswith(".") or "/." in rel):
+                    continue
+                n = node.find(p)
+                if n is not None and not n.is_dir:
+                    hits.append(n)
+            return hits
+
+        self.count_lbl.setText("Searching inside files …")
         self._deep_task = run_task(work, on_done=lambda hits, g=gen, n=node: self._deep_done(g, n, hits))
 
     def _deep_done(self, gen, node, hits):

@@ -57,8 +57,8 @@ from other apps Atlas asks.
 
 **No trash**: deleting goes through the **Discard Pile** instead. `Del` or `x` puts things on it, nothing is
 gone until you press *Delete permanently* on the pile; *Clear pile* takes everything off it again. While something is on the pile, the Overview header shows a
-*Delete Pile* button with the count and size – it deletes all of it (after asking). `Shift+Del` deletes
-permanently without asking: the selection, or on the pile page the whole pile.
+*Delete Pile* button with the count and size – it deletes all of it. Deleting the pile never asks again: putting
+things on it was the confirmation. `Shift+Del` deletes the selection permanently without asking.
 
 **The sidebar** has three sections; click a heading to fold it (Atlas remembers).
 
@@ -150,24 +150,9 @@ relative path (`hypr binds` finds `hypr/config/binds.lua`). Operators narrow it 
 `3mo` / `1y` (changed within), `>1y` (not changed for a year), `dir:` / `file:`. Operators alone (`>1G`) list
 everything below that matches.
 
-**Search inside files**: in `Ctrl+K`, start with `?` (`?bind = SUPER`) – ripgrep (or grep) searches the contents
-below the current folder, hidden files included, `.git` skipped. `Enter` opens the hit in the built-in editor at
-that line, `Ctrl+Enter` shows the file.
-
-**Built-in viewers and editors** (`F4`, or right-click → *Edit in Atlas*), each in its own window:
-- *Text and code*: line numbers, syntax highlighting (Python, C-like languages, JS/TS, Rust, Go, shell, Lua, SQL,
-  HTML/XML, CSS, JSON, YAML/TOML/INI/conf, Markdown), find & replace (`Ctrl+F` / `Ctrl+H`, case, whole word,
-  regex), `Ctrl+G` go to line, `Ctrl+/` comment, `Tab`/`Shift+Tab` indent, `Alt+↑/↓` move lines, `Ctrl+D`
-  duplicate, auto-indent, `Alt+Z` wrap, `Ctrl+±` zoom. Keeps the encoding and line endings, saves atomically,
-  reloads when another program changes the file (or asks, if you have unsaved changes). Markdown and HTML get a
-  live preview side by side (`Ctrl+Shift+V`), JSON a *Format* button (`Ctrl+Shift+F`).
-- *CSV/TSV*: edit cells, header row on/off, insert/delete rows and columns, sort by a column, find, copy/paste
-  blocks (tab-separated, to and from spreadsheets), undo; saves with the original separator.
-- *Images*: zoom (wheel, `+`/`-`, `0` fit, `1` 100 %), drag to pan, `←`/`→` through the folder, `R`/`Shift+R`
-  rotate, `H`/`V` flip, `Ctrl+S` saves that, `Ctrl+C` copies, `Del` puts it on the discard pile, `F11`
-  fullscreen. Animated GIFs play; WebP/HEIC/RAW are shown through a converter (view only).
-- *Audio and video*: play/pause (`Space`/`K`), seek `←`/`→` (5 s), `Shift` 30 s, volume `↑`/`↓`, `M` mute,
-  `[`/`]` speed, `N`/`P` next/previous file (albums play through), `F` fullscreen.
+**Search inside files**: start the filter (`/`) or `Ctrl+K` with `?` (`?bind = SUPER`) – ripgrep (or grep) searches the contents
+below the current folder, `.git` skipped. The filter lists the matching files by relative path; in `Ctrl+K`
+`Enter` opens a hit, `Ctrl+Enter` shows it in Atlas.
 
 **Terminal and commands**: `T` opens a terminal in the current folder (`$TERMINAL`, else kitty, alacritty, foot,
 wezterm, ghostty, konsole …). `!` runs a shell command there: `{}` becomes the selected paths, `{n}` their names,
@@ -184,12 +169,12 @@ Press `?` in the app for the full list. The essentials:
 
 - `j`/`k` move, `l`/Enter open, `h`/Backspace up, `Alt+←/→` back/forward
 - `Ctrl+K` command palette & file search across the whole scan, `Ctrl+L` type a path
-- `/` filter (from two letters on it also lists matches in all subfolders below, by their relative path), `Space` Quick Look, `Enter`/`o` open, `Ctrl+Enter` open with … (with "always use this app"),
+- `/` filter (from two letters on it also lists matches in all subfolders below, by their relative path), `Space` Quick Look, `Enter`/`o` open (a `.desktop` file starts its program), `Ctrl+Enter` open with … (with "always use this app"),
   `e` show in folder, `y` copy path
 - `Ctrl+,` settings (content preview in treemap tiles and details panel, hidden files, layout, default file manager)
 - `x` toggles an item on the discard pile, `Del` puts it there, `Shift+Del` deletes permanently right away
-- `F4` edit/view in Atlas, `T` terminal here, `!` run a command, `s` shelf, `Ctrl+Shift+V` copy the shelf here,
-  `Ctrl+Z` undo, `U` undo history, `?…` in `Ctrl+K` searches inside files
+- `T` terminal here, `!` run a command, `s` shelf, `Ctrl+Shift+V` copy the shelf here,
+  `Ctrl+Z` undo, `U` undo history, `?…` in the filter or `Ctrl+K` searches inside files
 - `Shift+↑/↓` mark (marks stay after letting go of Shift), `Insert` mark and move on, `Esc` clear marks
 - `Ctrl+G` Git panel (changes, commit, graph, branches, pull/push)
 - `F2` rename, `Ctrl+C/X/V` copy/cut/paste (cut items are greyed out until you paste them, `Esc` cancels the cut), `Ctrl+Shift+N` new folder, `Ctrl+N` new file (type name and extension, `Enter` creates, `Esc` cancels). Right-click → *Create New* also offers starters (text, Markdown, Python/shell script, HTML, JSON) and your `~/Templates`

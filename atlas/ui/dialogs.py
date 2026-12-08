@@ -426,7 +426,7 @@ class CommandPalette(QWidget):
             if reveal:
                 self.main.open_typed_path(path)
             else:
-                self.main.edit_file(path, line)
+                self.main.open_paths([path])
         elif kind == "cmd":
             QTimer.singleShot(0, payload.run)
         elif kind == "node":
@@ -1114,7 +1114,7 @@ SHORTCUTS = [
         ("Ctrl K", "Commands & search (files, folders, paths) · start with ? to search inside files"),
         ("Ctrl L", "Type a path (with suggestions)"),
         ("Ctrl Shift L", "Edit the path bar · or click next to the path; right-click copies it"),
-        ("/  ·  Ctrl F", "Filter (also subfolders) · ext:lua  type:image  >100M  7d  >1y  dir:"),
+        ("/  ·  Ctrl F", "Filter (also subfolders) · ext:lua  type:image  >100M  7d  >1y  dir:  · ?text inside files"),
     ]),
     ("Views", [
         ("1 … 9", "Overview · Clean Up · Duplicates · Large · Downloads · Virus · Pile · Network · Shelf"),
@@ -1131,7 +1131,6 @@ SHORTCUTS = [
         ("Shift ↑↓  ·  PgUp/PgDn", "Quick Look: scroll documents, text, tables"),
         ("S  (Quick Look)", "Markdown / HTML / notebook: rendered ⇄ source"),
         ("Enter  ·  o", "Open with default app"),
-        ("F4", "Edit / view in Atlas: text & code, Markdown, CSV, images, audio, video"),
         ("T  ·  !", "Terminal here · run a command on the selection"),
         ("s  ·  Ctrl Shift V", "Put on / take off the shelf · copy the shelf here"),
         ("Drag & drop", "Drag files into other apps · drop onto Atlas · hover a folder to open it"),

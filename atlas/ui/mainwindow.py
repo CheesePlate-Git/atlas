@@ -145,7 +145,6 @@ class MainWindow(QMainWindow):
         self.settings = settings()
         self.pile = shared_pile()
         self.shelf = shared_shelf()
-        self.editors: list = []     # open built-in viewer/editor windows (F4)
         self.workspaces: dict[str, Workspace] = {}
         self.session_refreshed: set[str] = set()   # locations rescanned since Atlas started
         self.ws: Workspace | None = None
@@ -1363,7 +1362,8 @@ class MainWindow(QMainWindow):
             if os.path.isdir(d):
                 history().record(d, 1.0)   # opening something here makes the folder count more
         for p in [p for p in paths if p not in virtual][:10]:
-            fileops.open_default(p)
+            if not (p.endswith(".desktop") and self.launch_desktop(p)):
+                fileops.open_default(p)
         if virtual:
             self.busy_spinner.start()
 
@@ -1379,6 +1379,20 @@ class MainWindow(QMainWindow):
                 self.busy_spinner.stop()
                 self.toast(f"Could not open from the archive: {msg}", "error")
             run_task(work, on_done=done, on_fail=fail)
+
+    def launch_desktop(self, path: str) -> bool:
+        """Start the program a .desktop file describes. False if it isn't an application (then it opens normally)."""
+        from ..core import apps, terminal
+        app = apps.from_file(path)
+        if app is None:
+            return False
+        if app.terminal:      # gio needs a terminal it knows; ours honours $TERMINAL
+            args = apps.exec_args(app, [])
+            ok = bool(args) and terminal.open_in(os.path.expanduser("~"), args)
+        else:
+            ok = apps.launch(app, [])
+        self.toast(f"Started {app.name}" if ok else f"Could not start {app.name}", "ok" if ok else "error", ms=2000)
+        return True
 
     def activate_file(self, path: str):
         """Enter on a file: archives open inside Atlas, everything else with its default app."""
@@ -2887,10 +2901,14 @@ class MainWindow(QMainWindow):
             m.addAction(icons.icon("plus"), "Open in New Tab", lambda: self.new_tab(paths[0]))
             m.addAction(icons.icon("sidebar"), "Open in New Window", lambda: self.new_window(paths[0]))
         else:
+            launch = apps.from_file(paths[0]) if not many and n.name.endswith(".desktop") else None
+            if launch is not None:
+                m.addAction(openwith.app_icon(launch.icon) or icons.icon("app"), f"Launch {launch.name}\tEnter",
+                            lambda: self.launch_desktop(paths[0]))
             ic = (openwith.app_icon(default.icon) if default else None) or icons.icon("open")
-            key = "O" if is_arc else "Enter"
+            key = "O" if is_arc else "" if launch else "Enter"
             m.addAction(ic, f"Open with {default.name}\t{key}" if default else f"Open\t{key}",
-                        lambda: self.open_paths(paths))
+                        (lambda: fileops.open_default(paths[0])) if launch else (lambda: self.open_paths(paths)))
         sub = m.addMenu(icons.icon("app"), "Open With")
         chain = fileops.mime_chain(paths[0])
         shown = 0
@@ -2906,19 +2924,12 @@ class MainWindow(QMainWindow):
             sub.addSeparator()
         sub.addAction(icons.icon("search"), "Other Application …\tCtrl+Enter", self.open_with_selected)
         m.addAction(icons.icon("eye"), "Quick Look\tSpace", self.quick_look)
-        if not n.is_dir:
-            from . import editors as _ed
-            k = _ed.kind_for(paths[0])
-            if k is not None:
-                m.addAction(icons.icon("edit" if k in ("text", "table") else "eye"),
-                            ("Edit in Atlas" if k in ("text", "table") else "View in Atlas") + "\tF4",
-                            self.edit_selected)
         m.addAction(icons.icon("reveal"), "Show in Folder\tE", self.reveal_selected)
         if not n.is_dir and not many:
             m.addAction(icons.icon("plus"), "Show in New Tab", lambda: self.new_tab(os.path.dirname(paths[0]),
                                                                                      select=paths[0]))
         if n.is_dir and not many:
-            m.addAction(icons.icon("terminal"), "Open Terminal Here\tF4", lambda: self.open_terminal(paths[0]))
+            m.addAction(icons.icon("terminal"), "Open Terminal Here\tT", lambda: self.open_terminal(paths[0]))
         if explorer:
             m.addAction(icons.icon("command"), "Run Command …\t!", self.run_command)
         m.addSeparator()
@@ -2994,33 +3005,6 @@ class MainWindow(QMainWindow):
             return
         paths = [p for p in self.selected_paths() if self.archive_of(p) is None]
         RunCommandDialog(self, folder, paths).exec()
-
-    # ------------------------------------------------------------ built-in viewers / editors
-    def edit_file(self, path: str, line: int | None = None):
-        """Open a file in Atlas' own viewer/editor (text, code, Markdown, CSV, images, audio, video)."""
-        from . import editors
-        if self.archive_of(path) is not None:
-            real = self.real_path(path, max_size=500_000_000)
-            if not real:
-                return
-            path = real
-        if editors.open_file(self, path, line) is None and os.path.isfile(path):
-            self.toast(f"No built-in viewer for {os.path.basename(path)} – opened with the default app", "info",
-                       ms=2600)
-            self.open_paths([path])
-
-    def edit_selected(self):
-        """F4: the selected file in the built-in editor/viewer (a folder: a terminal there)."""
-        nodes = self.selected()
-        if not nodes:
-            return
-        n = nodes[0]
-        if n.is_dir:
-            self.open_terminal(n.path())
-            return
-        for x in nodes[:8]:
-            if not x.is_dir:
-                self.edit_file(x.path())
 
     # ------------------------------------------------------------ shelf
     def _shelf_changed(self):
@@ -3141,7 +3125,6 @@ class MainWindow(QMainWindow):
             Command("Zip the Shelf Here", "archive", self.shelf_zip, "", "shelf compress pack"),
             Command("Search Inside Files …", "search", lambda: QTimer.singleShot(0, lambda: self.palette.open("?")),
                     "?", "grep ripgrep content text find in files"),
-            Command("Edit / View in Atlas", "edit", self.edit_selected, "F4", "editor viewer text image video csv"),
             Command("Open Terminal Here", "terminal", lambda: self.open_terminal(), "T", "shell console kitty"),
             Command("Run Command on Selection …", "command", self.run_command, "!", "shell execute script"),
             Command("Undo History …", "history", self.show_undo_history, "U", "undo list revert operations"),
@@ -3380,9 +3363,6 @@ class MainWindow(QMainWindow):
             return True
         if key == Qt.Key_F2:
             self.rename_selected()
-            return True
-        if key == Qt.Key_F4:
-            self.edit_selected()
             return True
         if key == Qt.Key_Escape:
             if self.quicklook.isVisible():

@@ -1395,10 +1395,10 @@ class PilePage(Page):
     def selected_nodes(self):
         return selected_nodes(self.table)
 
-    def delete_all(self, confirm=True):
+    def delete_all(self):
         paths = list(self.main.pile.items)
         if paths:
-            self.main.delete_paths(paths, confirm)
+            self.main.delete_paths(paths, confirm=False)   # the pile is the confirmation
 
     def clear(self):
         items = list(self.main.pile.items.items())
@@ -1409,7 +1409,7 @@ class PilePage(Page):
 
     def handle_key(self, key, mods, text):
         if key == Qt.Key_Delete and mods & Qt.ShiftModifier:
-            self.delete_all(confirm=False)
+            self.delete_all()
             return True
         return False
 
