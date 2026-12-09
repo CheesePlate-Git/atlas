@@ -154,6 +154,13 @@ everything below that matches.
 below the current folder, `.git` skipped. The filter lists the matching files by relative path; in `Ctrl+K`
 `Enter` opens a hit, `Ctrl+Enter` shows it in Atlas.
 
+**Code graph**: with [graphify](https://github.com/safishamsi/graphify) installed (`uv tool install graphifyy`),
+`Ctrl+K` → *Build Code Graph* (or right-click a folder) maps the source code of the folder – locally, no LLM;
+other files are skipped. The graph lives in `~/.cache/atlas-files/graphify/`. Then the Overview shows a mini graph
+beside the treemap (the selected file and the files linked to it; the button at its top centre fills the page,
+`Esc` goes back), the details panel lists *Connected files*, and `Ctrl+K` with `$` finds classes and functions.
+*Open Code Graph in Browser* and *Code Graph Report* show graphify's own views.
+
 **Terminal and commands**: `T` opens a terminal in the current folder (`$TERMINAL`, else kitty, alacritty, foot,
 wezterm, ghostty, konsole …). `!` runs a shell command there: `{}` becomes the selected paths, `{n}` their names,
 `{dir}` the folder – e.g. `chmod +x {}` or `ffmpeg -i {} out.mp3`. The output shows when it is done; tick *In a
@@ -168,7 +175,8 @@ deleted outright), and the discard pile and shelf themselves. Permanent deletes 
 Press `?` in the app for the full list. The essentials:
 
 - `j`/`k` move, `l`/Enter open, `h`/Backspace up, `Alt+←/→` back/forward
-- `Ctrl+K` command palette & file search across the whole scan, `Ctrl+L` type a path
+- `Ctrl+K` command palette & file search across the whole scan, `Ctrl+L` type a path; `$name` finds classes and
+  functions in the code graph
 - `/` filter (from two letters on it also lists matches in all subfolders below, by their relative path), `Space` Quick Look, `Enter`/`o` open (a `.desktop` file starts its program), `Ctrl+Enter` open with … (with "always use this app"),
   `e` show in folder, `y` copy path
 - `Ctrl+,` settings (content preview in treemap tiles and details panel, hidden files, layout, default file manager)

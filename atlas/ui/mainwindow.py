@@ -11,7 +11,7 @@ from PySide6.QtWidgets import (QSizePolicy, QAbstractItemView, QAbstractSpinBox,
                                QLabel, QLineEdit, QMainWindow, QMenu, QMessageBox, QPlainTextEdit, QPushButton,
                                QStackedWidget, QTextEdit, QVBoxLayout, QWidget, QAbstractSlider)
 
-from ..core import archives, fileops, fmt, model as M, organizer, scancache
+from ..core import archives, codegraph, fileops, fmt, model as M, organizer, scancache
 from ..core.model import Node
 from . import icons, theme
 from .dialogs import Command, CommandPalette, HelpDialog, QuickLook
@@ -318,6 +318,7 @@ class MainWindow(QMainWindow):
         self.btn_treemap.setChecked(self.treemap_on)
         self.explorer.treemap.setVisible(self.treemap_on)
         self.explorer.treemap.content_preview = self.settings.value("content_preview", True, type=bool)
+        self.explorer.update_top()
 
         self.pile.changed.connect(self._pile_changed)
         self._pile_changed()
@@ -593,6 +594,70 @@ class MainWindow(QMainWindow):
                 self.toast(f"Compressing failed: {msg}", "error")
         task = run_task(archives.compress, paths, out, on_done=done, on_fail=fail)
         self.ops.add(f"Compressing into {os.path.basename(out)}", task, "archive", determinate=False, unit="items")
+
+    # ================================================================== code graph (graphify)
+    def build_code_graph(self, path=None):
+        """Build the code graph of a folder (graphify, source code only, no LLM) into Atlas's cache."""
+        if path is None:
+            n = self.explorer.node
+            path = n.path() if n is not None else None
+        if not path or not os.path.isdir(path) or self.is_virtual([path]):
+            self.toast("Open a folder to build its code graph", "info", ms=2200)
+            return
+        if not codegraph.available():
+            self.toast("The code graph needs graphify:  uv tool install graphifyy", "info", ms=6000)
+            return
+        name = os.path.basename(path.rstrip("/")) or path
+        self.busy_spinner.start()
+
+        def done(r):
+            self.busy_spinner.stop()
+            skipped = f" · {fmt.num(r['skipped'])} other files skipped (code only)" if r["skipped"] else ""
+            if not r["code"]:
+                self.toast(f"No source code in {name} – nothing to graph{skipped}", "warn", ms=5000)
+                return
+            self.toast(f"Code graph of {name}: {fmt.num(r['code'])} code files, {fmt.num(r['nodes'])} nodes"
+                       + skipped, "ok", "Open in Browser", lambda: self.open_code_graph(path), ms=7000)
+            self.refresh_code_graph()
+
+        def fail(msg):
+            self.busy_spinner.stop()
+            if msg != "cancelled":
+                self.toast(f"Code graph failed: {msg}", "error", ms=7000)
+        task = run_task(codegraph.build, path, on_done=done, on_fail=fail)
+        self.ops.add(f"Building code graph of {name}", task, "graph", determinate=False)
+
+    def _code_graph_root(self, path=None) -> str | None:
+        n = self.explorer.node
+        path = path or (n.path() if n is not None else None)
+        return codegraph.find_root(path) if path else None
+
+    def open_code_graph(self, path=None):
+        """The interactive graph (graphify's graph.html) in the browser."""
+        root = self._code_graph_root(path)
+        if root is None or not os.path.isfile(codegraph.html_file(root)):
+            self.toast("No code graph here yet – Ctrl+K → Build Code Graph", "info", ms=3000)
+            return
+        fileops.open_default(codegraph.html_file(root))
+
+    def code_graph_report(self):
+        """graphify's report (god nodes, communities …) in Quick Look."""
+        root = self._code_graph_root()
+        node = self.node_for_path(codegraph.report_file(root)) if root else None
+        if node is None:
+            self.toast("No code graph here yet – Ctrl+K → Build Code Graph", "info", ms=3000)
+            return
+        self.quicklook.show_node(node)
+        self.quicklook.show()
+        self.quicklook.raise_()
+        self.quicklook.activateWindow()
+
+    def refresh_code_graph(self):
+        """After a build: show the new graph for what is selected now."""
+        nodes = self.current_page().selected_nodes() if self.current_view == 0 else []
+        node = nodes[0] if nodes else self.explorer.node
+        if node is not None:
+            self.inspect(node)
 
     def open_location(self, path, then_select: str | None = None):
         """Show a location: from memory, else instantly from its saved scan (then refreshed in the
@@ -1043,6 +1108,8 @@ class MainWindow(QMainWindow):
         return self.pages[self.current_view]
 
     def inspect(self, node, count=1):
+        if node is not None and self.current_view == 0:
+            self.explorer.update_graph(node)
         if node is not None and self.inspector.isVisible():
             self.inspector.set_node(node, count)
         if self.quicklook.isVisible() and node is not None:
@@ -1089,8 +1156,9 @@ class MainWindow(QMainWindow):
         self.treemap_on = not self.treemap_on
         self.settings.setValue("treemap", self.treemap_on)
         self.btn_treemap.setChecked(self.treemap_on)
-        self.explorer.treemap.setVisible(self.treemap_on)
+        self.explorer.treemap.setVisible(self.treemap_on and not self.explorer.graph_filled)
         self.explorer.treemap.content_preview = self.settings.value("content_preview", True, type=bool)
+        self.explorer.update_top()
 
     def toggle_sidebar(self):
         on = not self.sidebar.isVisible()
@@ -2930,6 +2998,8 @@ class MainWindow(QMainWindow):
                                                                                      select=paths[0]))
         if n.is_dir and not many:
             m.addAction(icons.icon("terminal"), "Open Terminal Here\tT", lambda: self.open_terminal(paths[0]))
+            if codegraph.available():
+                m.addAction(icons.icon("graph"), "Build Code Graph", lambda: self.build_code_graph(paths[0]))
         if explorer:
             m.addAction(icons.icon("command"), "Run Command …\t!", self.run_command)
         m.addSeparator()
@@ -3126,6 +3196,13 @@ class MainWindow(QMainWindow):
             Command("Search Inside Files …", "search", lambda: QTimer.singleShot(0, lambda: self.palette.open("?")),
                     "?", "grep ripgrep content text find in files"),
             Command("Open Terminal Here", "terminal", lambda: self.open_terminal(), "T", "shell console kitty"),
+            *([Command("Build Code Graph", "graph", lambda: self.build_code_graph(), "",
+                       "graphify knowledge graph code structure imports calls"),
+               Command("Open Code Graph in Browser", "graph", lambda: self.open_code_graph(), "",
+                       "graphify knowledge graph html"),
+               Command("Code Graph Report", "doc", self.code_graph_report, "",
+                       "graphify god nodes communities report")]
+              if codegraph.available() else []),
             Command("Run Command on Selection …", "command", self.run_command, "!", "shell execute script"),
             Command("Undo History …", "history", self.show_undo_history, "U", "undo list revert operations"),
             Command("Connect to Server …", "link", self.connect_to_server_prompt, "", "smb sftp ssh nas share mount"),

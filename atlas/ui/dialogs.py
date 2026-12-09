@@ -140,7 +140,7 @@ class CommandPalette(QWidget):
                                  f"border-radius: 12px; }}")
         self.frame.setObjectName("pal")
         self.edit = QLineEdit()
-        self.edit.setPlaceholderText("Search commands, folders or files …   (/ or ~ for a path, ? inside files)")
+        self.edit.setPlaceholderText("Search commands, folders or files …   (/ or ~ for a path, ? inside files, $ code)")
         self.edit.setStyleSheet(f"QLineEdit {{ background: transparent; border: none; font-size: 16px; padding: 12px 6px; }}")
         self.edit.addAction(icons.icon("search", theme.TEXT3, 18), QLineEdit.LeadingPosition)
         self.list = QListWidget()
@@ -152,7 +152,7 @@ class CommandPalette(QWidget):
         line = QFrame()
         line.setFixedHeight(1)
         line.setStyleSheet(f"background: {theme.BORDER};")
-        foot = label("↑↓ select   ↵ run   Ctrl ↵ show in folder   Tab complete path   ? text inside files   Esc close", "Faint")
+        foot = label("↑↓ select   ↵ run   Ctrl ↵ show in folder   Tab complete path   ? text inside files   $ code   Esc close", "Faint")
         foot.setContentsMargins(14, 6, 14, 8)
         lay = QVBoxLayout(self.frame)
         lay.setContentsMargins(8, 4, 8, 4)
@@ -219,6 +219,10 @@ class CommandPalette(QWidget):
             self._grep(q[1:].strip())
             return
         self._stop_grep()
+        if q.startswith("$"):
+            self._graph_search(q[1:].strip())
+            self._select_first()
+            return
         cmds = self.main.commands()
         if q.startswith(("/", "~")):
             path = os.path.abspath(os.path.expanduser(q))
@@ -275,6 +279,25 @@ class CommandPalette(QWidget):
             elif q and self.main.search_index is None:
                 self._add_header("File search is available once the scan is done")
         self._select_first()
+
+    # ------------------------------------------------------------ $ classes and functions in the code graph
+    def _graph_search(self, query: str):
+        from ..core import codegraph
+        where = self._grep_root()
+        g = codegraph.for_path(where)
+        if g is None:
+            self._add_header(f"No code graph for {fmt.home_short(where)} – run “Build Code Graph” first")
+            return
+        if not query:
+            self._add_header(f"Classes and functions in the code graph of {fmt.home_short(g.root)} – type a name")
+            return
+        hits = g.search(query)
+        self._add_header(f"Code graph of {fmt.home_short(g.root)} · {len(hits)} matches" if hits
+                         else f"Nothing called that in the code graph of {fmt.home_short(g.root)}")
+        cut = len(g.root.rstrip("/")) + 1
+        for name, path, line in hits:
+            self._add(name, f"{path[cut:]}:{line}", "code", "", ("hit", (path, line)),
+                      fmt.CAT_COLOR.get(fmt.category(path)))
 
     # ------------------------------------------------------------ ? search inside files
     def _grep_root(self) -> str:

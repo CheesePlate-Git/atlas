@@ -9,9 +9,10 @@ from PySide6.QtGui import QResizeEvent
 from PySide6.QtWidgets import (QBoxLayout, QSizePolicy, QHBoxLayout, QLabel, QMessageBox, QPushButton, QSplitter, QVBoxLayout, QWidget,
                                QFrame, QLineEdit)
 
-from ..core import archives, fmt
+from ..core import archives, codegraph, fmt
 from ..core.model import Node
 from . import icons, theme
+from .codegraph_view import CodeGraphWidget
 from .models import NODE_ROLE, NodeProxy, NodeTableModel, make_table, remember_sort, selected_nodes
 from .treemap import TreemapWidget
 from .widgets import FilterEdit, Spinner, StatBlock, button, hbox, label, run_task, vbox
@@ -243,8 +244,21 @@ class ExplorerPage(QWidget):
         list_panel.setLayout(vbox(list_head, self.table, spacing=0))
         self.table.setStyleSheet("QTableView { margin-left: 10px; margin-right: 10px; }")
 
+        # code graph beside the treemap (shown where a code graph was built)
+        self.graph = CodeGraphWidget()
+        self.graph.hide()
+        self.graph.fileActivated.connect(self._graph_goto)
+        self.graph.fillToggled.connect(self.toggle_graph_fill)
+        self.graph_filled = False
+        self.top = QSplitter(Qt.Horizontal)
+        self.top.addWidget(self.treemap)
+        self.top.addWidget(self.graph)
+        self.top.setChildrenCollapsible(False)
+        self.top.setSizes([600, 400])
+        self.list_panel = list_panel
+
         self.split = QSplitter(Qt.Vertical)
-        self.split.addWidget(self.treemap)
+        self.split.addWidget(self.top)
         self.split.addWidget(list_panel)
         self.split.setStretchFactor(0, 5)
         self.split.setStretchFactor(1, 4)
@@ -658,7 +672,56 @@ class ExplorerPage(QWidget):
         if drive is not None:
             self.main.device_action("eject" if drive.removable else "unmount", drive.path)
 
+    # ------------------------------------------------------------ code graph
+    def update_graph(self, node):
+        """Show the code graph of the selected file (or of the folder) if one was built here."""
+        path = node.path() if node is not None else None
+        g = codegraph.for_path(path) if path and self.main.archive_of(path) is None else None
+        if g is not None and not node.is_dir and g.has(path):
+            self.graph.show_file(g, path)
+        elif g is not None:
+            # a folder without code (or a non-code file): the folder shown, so the graph doesn't come and go
+            folder = path if node.is_dir else os.path.dirname(path)
+            if not g.files_under(folder) and self.node is not None:
+                folder = self.node.path()
+            if g.files_under(folder):
+                self.graph.show_folder(g, folder)
+            else:
+                g = None
+        if g is None and self.graph_filled:
+            self.toggle_graph_fill()
+        self.graph.setVisible(g is not None)
+        self.update_top()
+
+    def _graph_goto(self, path):
+        """A file picked in the graph: select it (the graph re-centres on it) and keep the keys in the graph."""
+        keep = self.graph.hasFocus() or self.graph_filled
+        self.main.goto_path(path)
+        if keep:
+            QTimer.singleShot(0, self.graph.setFocus)
+
+    def update_top(self):
+        """The treemap row disappears when neither the treemap nor the graph is in it."""
+        self.top.setVisible(not self.treemap.isHidden() or not self.graph.isHidden())
+
+    def toggle_graph_fill(self):
+        """The code graph takes the whole page (treemap and file list step aside), or goes back."""
+        self.graph_filled = not self.graph_filled
+        self.graph.set_filled(self.graph_filled)
+        self.list_panel.setVisible(not self.graph_filled)
+        self.treemap.setVisible(not self.graph_filled and self.main.treemap_on)
+        if self.graph_filled:
+            self.graph.setFocus()
+        else:
+            self.table.setFocus()
+        self.update_top()
+
     def handle_key(self, key, mods, text) -> bool:
+        if self.graph.hasFocus() and self.graph.handle_key(key):
+            return True
+        if key == Qt.Key_Escape and self.graph_filled:
+            self.toggle_graph_fill()
+            return True
         if key == Qt.Key_Escape and self.main.ws is not None and self.main.ws.task is not None \
                 and not self.model.cut and not self.table.marking():   # marks and a cut are cleared first
             self.main.cancel_scan()

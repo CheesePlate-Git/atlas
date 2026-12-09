@@ -10,7 +10,7 @@ from PySide6.QtGui import QImageReader, QPixmap
 from PySide6.QtWidgets import (QSizePolicy, QFrame, QGridLayout, QHBoxLayout, QLabel, QPushButton, QScrollArea, QVBoxLayout,
                                QWidget)
 
-from ..core import devices, fmt, preview, thumbs
+from ..core import codegraph, devices, fmt, preview, thumbs
 from ..core.model import Node
 from . import icons, theme
 from .models import display_name
@@ -59,6 +59,31 @@ class ChildRow(ClickRow):
         lay.addWidget(size)
         name.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         self.clicked.connect(lambda: on_click(node))
+
+
+class LinkRow(ClickRow):
+    """A file the inspected file is linked to in the code graph."""
+
+    def __init__(self, path: str, count: int, relations: str, on_click):
+        super().__init__()
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(6, 3, 6, 3)
+        lay.setSpacing(9)
+        ic = QLabel()
+        ic.setPixmap(icons.pixmap("file_fill", fmt.CAT_COLOR.get(fmt.category(path)), 18))
+        name = QLabel(os.path.basename(path))
+        name.setStyleSheet("font-weight: 500;")
+        rel = label(relations, "Faint")
+        n = label(str(count), "Muted")
+        for w in (ic, name, rel, n):
+            w.setAttribute(Qt.WA_TransparentForMouseEvents)
+        lay.addWidget(ic)
+        lay.addLayout(vbox(name, rel, spacing=0), 1)
+        lay.addWidget(n)
+        name.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        rel.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.setToolTip(f"{fmt.home_short(path)}\n{count} links: {relations}")
+        self.clicked.connect(lambda: on_click(path))
 
 
 class Inspector(QFrame):
@@ -168,6 +193,15 @@ class Inspector(QFrame):
         self.children_box = QVBoxLayout()
         self.children_box.setSpacing(1)
         lay.addLayout(self.children_box)
+
+        lay.addSpacing(6)
+        self.links_lbl = label("CONNECTED FILES", "SectionLabel")
+        self.links_lbl.setToolTip("Files linked to this one in the code graph (imports, calls …)")
+        self.links_lbl.hide()
+        lay.addWidget(self.links_lbl)
+        self.links_box = QVBoxLayout()
+        self.links_box.setSpacing(1)
+        lay.addLayout(self.links_box)
         lay.addStretch(1)
 
         self.multi_note = label("", "Muted", wrap=True)
@@ -267,6 +301,18 @@ class Inspector(QFrame):
         self.children_lbl.setVisible(bool(kids))
         for c in kids:
             self.children_box.addWidget(ChildRow(c, self._child_clicked))
+
+        # files linked to this one in the code graph (if one was built)
+        while self.links_box.count():
+            it = self.links_box.takeAt(0)
+            if it.widget():
+                it.widget().hide()
+                it.widget().deleteLater()
+        g = None if is_dir or inside else codegraph.for_path(path)
+        links = g.connected(path, 8) if g is not None else []
+        self.links_lbl.setVisible(bool(links))
+        for p, n in links:
+            self.links_box.addWidget(LinkRow(p, n, g.relation_text(path, p), self.main.goto_path))
 
     def _content_preview(self, node, path, cat):
         if cat != "Images" and preview.is_text_candidate(node.name, node.lsize):
