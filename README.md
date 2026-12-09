@@ -156,9 +156,9 @@ below the current folder, `.git` skipped. The filter lists the matching files by
 
 **Code graph**: with [graphify](https://github.com/safishamsi/graphify) installed (`uv tool install graphifyy`),
 `Ctrl+K` → *Build Code Graph* (or right-click a folder) maps the source code of the folder – locally, no LLM;
-other files are skipped. The graph lives in `~/.cache/atlas-files/graphify/`. Then the Overview shows a mini graph
-beside the treemap (the selected file and the files linked to it; the button at its top centre fills the page,
-`Esc` goes back), the details panel lists *Connected files*, and `Ctrl+K` with `$` finds classes and functions.
+other files are skipped. Monkey C (Garmin) is read by Atlas itself, the rest by graphify. The graph lives in `~/.cache/atlas-files/graphify/`; a project's own `graphify-out/` is
+shown too. Then the Overview shows the graph beside the treemap (all files clustered by how they're linked, the
+selected file and its links picked out; the button at its top centre fills the page, `Esc` goes back), the details panel lists *Connected files*, and `Ctrl+K` with `$` finds classes and functions.
 *Open Code Graph in Browser* and *Code Graph Report* show graphify's own views.
 
 **Terminal and commands**: `T` opens a terminal in the current folder (`$TERMINAL`, else kitty, alacritty, foot,

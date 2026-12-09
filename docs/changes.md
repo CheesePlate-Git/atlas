@@ -2,6 +2,26 @@
 
 What changed and why, newest first.
 
+## Code graph: Monkey C (Garmin Connect IQ)
+
+graphify has no reader for Monkey C, so `.mc` files were left out of the graph (in cy, the whole Garmin part).
+Atlas now reads them itself while building: classes, modules and functions (also for `$` search), and which file
+uses, calls (`new X`, `X.y(…)`) or extends a name defined in another file. They're added to graphify's graph before
+it clusters, so they also show in graphify's browser view and report. A folder with only Monkey C gets a graph
+too. Java, Kotlin, C/C++, JS/TS, Go, Rust … were already covered by graphify (tested on the Minecraft mods).
+
+## Code graph: whole-project picture, and graphify-out/ of the project
+
+The graph beside the treemap now shows every file of the project, laid out force-directed so linked files
+cluster, coloured by community, each ringed by small specks for its classes and functions. The selected file's
+links (or the folder you're in) are picked out, the rest dimmed; names that would overlap are left out. A
+`graphify-out/` the project already has (from running graphify yourself) is used too – the newer of it and
+Atlas's cached copy wins.
+
+Why: the ring of neighbours didn't show how the project hangs together. Loading stays fast: the layout is computed
+once per graph (about 0.1 s for 100 files, in a worker thread) and cached next to Atlas's copy as `layout.json`;
+the drawing is cached in a pixmap, so hovering only repaints the highlight.
+
 ## Code graph (graphify)
 
 Atlas can map how the code in a folder hangs together, using the separately installed

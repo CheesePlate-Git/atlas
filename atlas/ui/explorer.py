@@ -250,6 +250,7 @@ class ExplorerPage(QWidget):
         self.graph.fileActivated.connect(self._graph_goto)
         self.graph.fillToggled.connect(self.toggle_graph_fill)
         self.graph_filled = False
+        self._graph_task = None
         self.top = QSplitter(Qt.Horizontal)
         self.top.addWidget(self.treemap)
         self.top.addWidget(self.graph)
@@ -688,6 +689,14 @@ class ExplorerPage(QWidget):
                 self.graph.show_folder(g, folder)
             else:
                 g = None
+        if g is not None and codegraph.positions(g, compute=False) is None and self._graph_task is None:
+            def laid_out(_):
+                self._graph_task = None
+                if self.graph.g is g:
+                    self.graph._layout()
+            self._graph_task = run_task(lambda g, progress=None, cancel=None: codegraph.positions(g), g,
+                                        on_done=laid_out,
+                                        on_fail=lambda _: setattr(self, "_graph_task", None))
         if g is None and self.graph_filled:
             self.toggle_graph_fill()
         self.graph.setVisible(g is not None)
