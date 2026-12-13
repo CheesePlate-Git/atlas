@@ -6,14 +6,14 @@ import pwd
 import stat
 
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QImageReader, QPixmap
 from PySide6.QtWidgets import (QSizePolicy, QFrame, QGridLayout, QHBoxLayout, QLabel, QPushButton, QScrollArea, QVBoxLayout,
                                QWidget)
 
-from ..core import codegraph, devices, fmt, preview, thumbs
+from ..core import codegraph, devices, fmt
 from ..core.model import Node
 from . import icons, theme
 from .models import display_name
+from .previewbox import PreviewBox
 from .widgets import ActionButton, ClickRow, Tile, hbox, label, run_task, vbox
 
 
@@ -123,20 +123,8 @@ class Inspector(QFrame):
         card.layout().setAlignment(self.h_icon, Qt.AlignTop)
         lay.addWidget(card)
 
-        self.preview = QLabel()
-        self.preview.setAlignment(Qt.AlignCenter)
-        self.preview.setStyleSheet(f"background: {theme.CARD}; border-radius: 10px; padding: 6px;")
-        self.preview.hide()
-        lay.addWidget(self.preview)
-        self.text_preview = QLabel()
-        self.text_preview.setObjectName("Code")
-        self.text_preview.setTextFormat(Qt.PlainText)
-        self.text_preview.setAlignment(Qt.AlignLeft | Qt.AlignTop)
-        self.text_preview.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
-        self.text_preview.setFixedHeight(190)
-        self.text_preview.setStyleSheet("font-size: 10px;")
-        self.text_preview.hide()
-        lay.addWidget(self.text_preview)
+        self.pbox = PreviewBox(262)
+        lay.addWidget(self.pbox)
 
         lay.addSpacing(4)
         lay.addWidget(label("KEY STATS", "SectionLabel"))
@@ -271,25 +259,10 @@ class Inspector(QFrame):
         self.b_pile.setVisible(not inside)
 
         # content previews (can be switched off in Settings)
-        self.preview.hide()
-        self.text_preview.hide()
-        self._thumb_for = None
-        show = self.main.settings.value("content_preview", True, type=bool)
-        wants = show and not is_dir and (node.lsize < 40_000_000 if cat == "Images"
-                                         else preview.is_text_candidate(node.name, node.lsize))
-        if wants and devices.on_network(path):
-            # read it in the background first: on a network drive that's a download
-            run_task(lambda progress=None, cancel=None: devices.warm(path, 40_000_000),
-                     on_done=lambda _: self.node is node and self._content_preview(node, path, cat))
-        elif wants:
-            self._content_preview(node, path, cat)
-
-        if show and not is_dir and thumbs.supported(node.name):
-            self._thumb_for = path
-
-            def work(progress=None, cancel=None, p=path):
-                return p, thumbs.thumbnail(p, 520)
-            run_task(work, on_done=self._thumb_done)
+        if self.main.settings.value("content_preview", True, type=bool) and not is_dir:
+            self.pbox.show_file(path, node.name, node.lsize)
+        else:
+            self.pbox.clear()
 
         # children
         while self.children_box.count():
@@ -313,38 +286,6 @@ class Inspector(QFrame):
         self.links_lbl.setVisible(bool(links))
         for p, n in links:
             self.links_box.addWidget(LinkRow(p, n, g.relation_text(path, p), self.main.goto_path))
-
-    def _content_preview(self, node, path, cat):
-        if cat != "Images" and preview.is_text_candidate(node.name, node.lsize):
-            t = preview.text_snippet(path, max_lines=16)
-            if t:
-                self.text_preview.setText("\n".join(l[:60] for l in t.splitlines()))
-                self.text_preview.show()
-        if cat == "Images" and node.lsize < 40_000_000:
-            reader = QImageReader(path)
-            reader.setAutoTransform(True)
-            sz = reader.size()
-            if sz.isValid() and sz.width() > 0:
-                sz.scale(262 * 2, 180 * 2, Qt.KeepAspectRatio)
-                reader.setScaledSize(sz)
-                img = reader.read()
-                if not img.isNull():
-                    pm = QPixmap.fromImage(img)
-                    pm.setDevicePixelRatio(2)
-                    self.preview.setPixmap(pm)
-                    self.preview.show()
-
-    def _thumb_done(self, res):
-        path, png = res
-        if not png or getattr(self, "_thumb_for", None) != path:
-            return
-        pm = QPixmap(png)
-        if pm.isNull():
-            return
-        pm = pm.scaled(262 * 2, 200 * 2, Qt.KeepAspectRatio, Qt.SmoothTransformation)
-        pm.setDevicePixelRatio(2)
-        self.preview.setPixmap(pm)
-        self.preview.show()
 
     def _child_clicked(self, n: Node):
         if n.is_dir:
