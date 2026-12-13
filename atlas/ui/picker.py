@@ -1,7 +1,8 @@
 """A compact file / folder picker for other apps (see atlas/portal.py): "Open File", "Save As", "Select Folder".
 
 Keyboard first like the rest of Atlas: ↑↓ move, Enter opens a folder or picks, Backspace goes up, Alt+←/→ back and
-forward, Ctrl+L types a path, / filters, Ctrl+H (or .) shows hidden files, Esc cancels."""
+forward, Ctrl+L types a path, / filters, Ctrl+H (or .) shows hidden files, Space Quick Look, Esc cancels. The panel on
+the right previews the file under the cursor."""
 from __future__ import annotations
 
 import fnmatch
@@ -12,8 +13,9 @@ from PySide6.QtGui import QColor, QGuiApplication, QKeySequence, QShortcut
 from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QHeaderView, QLineEdit, QListWidgetItem, QMessageBox,
                                QPushButton, QTableView, QVBoxLayout, QWidget)
 
-from ..core import fmt
+from ..core import fmt, model as M
 from . import icons, theme
+from .previewbox import PreviewBox
 from .sidebar import ROLE_ICON, ROLE_PATH, ROLE_SUB, SideList, places
 from .state import history, settings
 from .widgets import hbox, icon_button, label
@@ -185,7 +187,25 @@ class Picker(QWidget):
         h.resizeSection(2, 185)
         self.table.doubleClicked.connect(lambda ix: self.activate(ix))
         self.table.selectionModel().selectionChanged.connect(self._sel_changed)
+        self.table.selectionModel().currentRowChanged.connect(lambda *_: self._update_preview())
         self.table.installEventFilter(self)
+
+        # right: preview of the file under the cursor
+        self.pv_name = label("", "Muted")
+        self.pv_name.setStyleSheet("font-weight: 700;")
+        self.pv_name.setWordWrap(True)
+        self.pv_meta = label("", "Faint")
+        self.pv_box = PreviewBox(250)
+        self.preview_panel = QWidget()
+        self.preview_panel.setFixedWidth(260)
+        pl = QVBoxLayout(self.preview_panel)
+        pl.setContentsMargins(0, 0, 0, 0)
+        pl.setSpacing(6)
+        for w in (self.pv_name, self.pv_meta, self.pv_box):
+            pl.addWidget(w)
+        pl.addWidget(label("Space: Quick Look", "Faint"))
+        pl.addStretch(1)
+        self.quicklook = None
 
         self.filter_edit = QLineEdit()
         self.filter_edit.setPlaceholderText("Filter  ( / )")
@@ -229,6 +249,7 @@ class Picker(QWidget):
         right.addWidget(self.table, 1)
         body = hbox(self.side, spacing=10)
         body.addLayout(right, 1)
+        body.addWidget(self.preview_panel)
         foot = hbox(spacing=8)
         if mode == "save":
             foot.addWidget(label("Name", "Muted"))
@@ -269,10 +290,11 @@ class Picker(QWidget):
     def _size_to_screen(self):
         scr = QGuiApplication.primaryScreen()
         g = scr.availableGeometry() if scr else None
-        w = min(1040, int(g.width() * 0.62)) if g else 1000
+        w = min(1320, int(g.width() * 0.62)) if g else 1000
         h = min(640, int(g.height() * 0.66)) if g else 620
         # a fixed size makes tiling compositors (Hyprland) float the picker instead of filling the screen
         self.setFixedSize(max(700, w), max(460, h))
+        self.preview_panel.setVisible(self.width() >= 1000)      # too cramped below that
         if g:
             self.move(g.center().x() - self.width() // 2, g.center().y() - self.height() // 2)
 
@@ -448,6 +470,73 @@ class Picker(QWidget):
             self.name_edit.setText(os.path.basename(sel[0][0]))
         self._update_accept()
 
+    def _update_preview(self):
+        ix = self.table.currentIndex()
+        if not ix.isValid():
+            self.pv_name.setText("")
+            self.pv_meta.setText("")
+            self.pv_box.clear()
+            return
+        ix = ix.siblingAtColumn(0)
+        path, is_dir = ix.data(PATH), ix.data(Qt.UserRole + 2)
+        name = os.path.basename(path)
+        self.pv_name.setText(name)
+        try:
+            st = os.stat(path)
+        except OSError:
+            self.pv_meta.setText("")
+            self.pv_box.clear()
+            return
+        self.pv_meta.setText(f"Folder · modified {fmt.date(st.st_mtime)}" if is_dir else
+                             f"{fmt.size(st.st_size)} · modified {fmt.date(st.st_mtime)}")
+        if self.quicklook is not None and self.quicklook.isVisible():
+            self.quicklook.show_node(self._node(path))
+        if is_dir:
+            self.pv_box.clear()
+        else:
+            self.pv_box.show_file(path, name, st.st_size)
+
+    # ------------------------------------------------------------ Quick Look (Space) – it uses the picker as its
+    # main window, so the picker answers the few things it asks of one
+    def quick_look(self):
+        ix = self.table.currentIndex()
+        if self.quicklook is not None and self.quicklook.isVisible():
+            self.quicklook.close()
+            return
+        if not ix.isValid():
+            return
+        from .dialogs import QuickLook
+        if self.quicklook is None:
+            self.quicklook = QuickLook(self)
+        self.quicklook.show_node(self._node(ix.siblingAtColumn(0).data(PATH)))
+        self.quicklook.show()
+        self.quicklook.raise_()
+        self.quicklook.activateWindow()
+
+    @staticmethod
+    def _node(path):
+        return M.stat_node(path, M.Node(os.path.dirname(path), None, M.Node.DIR))
+
+    def archive_of(self, path):
+        return None
+
+    def real_path(self, path, max_size=0):
+        return path
+
+    def move_selection(self, delta):
+        n = self.proxy.rowCount()
+        if n:
+            r = max(0, min(n - 1, self.table.currentIndex().row() + delta))
+            self.table.setCurrentIndex(self.proxy.index(r, 0))      # the preview and Quick Look follow
+
+    def open_paths(self, paths):
+        """Enter in Quick Look: what Enter does in the list (pick the file, or open the folder)."""
+        self.quicklook.close()
+        self.activate()
+
+    def activate_file(self, path):
+        self.open_paths([path])
+
     def _update_accept(self):
         sel = self._selected()
         if self.mode in ("folder", "save_files"):
@@ -541,7 +630,10 @@ class Picker(QWidget):
             return False
         k, mods, t = e.key(), e.modifiers(), e.text()
         if obj is self.table:
-            if k in (Qt.Key_Up, Qt.Key_Down, Qt.Key_Space) and not mods and \
+            if k == Qt.Key_Space and not mods:
+                self.quick_look()
+                return True
+            if k in (Qt.Key_Up, Qt.Key_Down) and not mods and \
                     not self.table.selectionModel().hasSelection():
                 cur = self.table.currentIndex()
                 if cur.isValid():          # nothing marked yet: the first key marks the row under the cursor
