@@ -792,6 +792,7 @@ class LargeOldPage(Page):
 # ============================================================================ Downloads organizer
 class OrganizerPage(Page):
     title = "Sort Downloads"
+    uses_inspector = True
 
     def __init__(self, main):
         super().__init__(main)
@@ -831,6 +832,7 @@ class OrganizerPage(Page):
 
         self.tree = make_tree(["File", "Category", "Will be moved to"], [120, 360])
         self.tree.setRootIsDecorated(False)
+        self.tree.currentItemChanged.connect(self._on_current)
         self.preview_lbl = label("", "Muted")
         self.preview_lbl.setMinimumWidth(420)
 
@@ -846,6 +848,11 @@ class OrganizerPage(Page):
 
     def main_view(self):
         return self.tree
+
+    def _on_current(self, *_):
+        nodes = self.selected_nodes()
+        if nodes:
+            self.main.inspect(nodes[0])
 
     def on_show(self):
         self.refresh()

@@ -1127,11 +1127,12 @@ class MainWindow(QMainWindow):
 
     # ================================================================== toggles
     COMPACT_INSPECTOR = 1150   # below this window width the details panel steps aside
+    DUAL_INSPECTOR = 1700      # in the dual view it needs this much
     COMPACT_SIDEBAR = 820
 
     def _update_inspector_visibility(self):
         compact = self.width() < self.COMPACT_INSPECTOR and not getattr(self, "_insp_forced", False)
-        dual = hasattr(self, "pane") and self.pane.isVisible()
+        dual = hasattr(self, "pane") and self.pane.isVisible() and self.width() < self.DUAL_INSPECTOR
         self.inspector.setVisible(self.inspector_on and self.current_page().uses_inspector and not compact and not dual)
 
     def toggle_inspector(self):
