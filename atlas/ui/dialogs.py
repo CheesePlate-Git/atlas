@@ -149,6 +149,19 @@ class CommandPalette(QWidget):
         self.list.setStyleSheet("QListWidget { background: transparent; border: none; }")
         self.list.setVerticalScrollMode(QListWidget.ScrollPerPixel)
         self.list.itemClicked.connect(lambda _: self.accept_current())
+        self.list.currentItemChanged.connect(lambda *_: self._pv_timer.start())
+        # right: preview of the highlighted file (hidden when the window is too narrow for it)
+        from .previewbox import PreviewBox
+        self.pv_name = label("", "Muted")
+        self.pv_name.setStyleSheet("font-weight: 700;")
+        self.pv_name.setWordWrap(True)
+        self.pv_meta = label("", "Faint", wrap=True)
+        self.pv_box = PreviewBox(240, lines=20)
+        self.preview = QWidget()
+        self.preview.setFixedWidth(250)
+        self.preview.setLayout(vbox(self.pv_name, self.pv_meta, self.pv_box, spacing=6, margins=(8, 6, 4, 0)))
+        self.preview.layout().addStretch(1)
+        self._pv_timer = QTimer(self, singleShot=True, interval=60, timeout=self._update_preview)
         line = QFrame()
         line.setFixedHeight(1)
         line.setStyleSheet(f"background: {theme.BORDER};")
@@ -159,7 +172,9 @@ class CommandPalette(QWidget):
         lay.setSpacing(2)
         lay.addWidget(self.edit)
         lay.addWidget(line)
-        lay.addWidget(self.list, 1)
+        mid = hbox(self.list, self.preview, spacing=4)
+        mid.setStretchFactor(self.list, 1)
+        lay.addLayout(mid, 1)
         lay.addWidget(foot)
         self.timer = QTimer(self, singleShot=True, interval=90, timeout=self.update_results)
         self.edit.textChanged.connect(lambda _: self.timer.start())
@@ -169,8 +184,11 @@ class CommandPalette(QWidget):
         from PySide6.QtWidgets import QApplication
         self._prev_focus = QApplication.focusWidget()
         self.setGeometry(self.main.rect())
-        w = min(680, self.width() - 80)
+        w = min(940, self.width() - 80)
         h = min(520, self.height() - 120)
+        self.preview.setVisible(w >= 860)
+        if not self.preview.isVisible():
+            w = min(680, w)
         self.frame.setGeometry((self.width() - w) // 2, 70, w, h)
         self.edit.setText(text)
         self.update_results()
@@ -437,6 +455,34 @@ class CommandPalette(QWidget):
                 self.close()
                 return True
         return super().eventFilter(obj, e)
+
+    def _update_preview(self):
+        it = self.list.currentItem()
+        info = None         # (path, is_dir, size, mtime)
+        if it is not None and not it.data(R_HEADER) and self.preview.isVisible():
+            kind, payload = it.data(R_PAYLOAD)
+            if kind == "node":       # from the scan: no stat needed (it could wait on a network drive)
+                info = (payload.path(), payload.is_dir, payload.lsize, payload.mtime)
+            elif kind in ("hit", "path"):
+                path = payload[0] if kind == "hit" else payload
+                try:
+                    st = os.stat(path)
+                    info = (path, os.path.isdir(path), st.st_size, st.st_mtime)
+                except OSError:
+                    pass
+        if info is None:
+            self.pv_name.setText("")
+            self.pv_meta.setText("")
+            self.pv_box.clear()
+            return
+        path, is_dir, size, mtime = info
+        self.pv_name.setText(os.path.basename(path.rstrip("/")) or path)
+        self.pv_meta.setText(f"Folder · modified {fmt.date(mtime)}" if is_dir else
+                             f"{fmt.size(size)} · modified {fmt.date(mtime)}")
+        if is_dir:
+            self.pv_box.clear()
+        else:
+            self.pv_box.show_file(path, os.path.basename(path), size)
 
     def accept_current(self, reveal=False):
         it = self.list.currentItem()

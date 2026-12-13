@@ -194,7 +194,7 @@ class Picker(QWidget):
         self.pv_name = label("", "Muted")
         self.pv_name.setStyleSheet("font-weight: 700;")
         self.pv_name.setWordWrap(True)
-        self.pv_meta = label("", "Faint")
+        self.pv_meta = label("", "Faint", wrap=True)
         self.pv_box = PreviewBox(250)
         self.preview_panel = QWidget()
         self.preview_panel.setFixedWidth(260)
