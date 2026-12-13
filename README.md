@@ -23,7 +23,8 @@ on the next start.
 **File picker for other apps**: Settings → *File picker for other apps* → *Use Atlas*. From then on “Open
 File”, “Save As” and “Select Folder” in apps that use the desktop portal (Chromium/Electron apps like Claude,
 Firefox, Flatpaks, Qt apps with the portal theme) open a small Atlas window instead of the GTK dialog – places
-and your recent folders on the left, `Enter` opens a folder or picks, `Backspace` goes up, `/` filters, `Ctrl+L`
+and your recent folders on the left, a preview of the file under the cursor on the right (images, first page of
+PDFs and office documents, video frames, text), `Space` Quick Look, `Enter` opens a folder or picks, `Backspace` goes up, `/` filters, `Ctrl+L`
 types a path, `.` shows hidden files, `Esc` cancels. It is an `xdg-desktop-portal` FileChooser backend
 (`atlas.sh --portal`, started by D-Bus when needed); *Use standard picker* switches back.
 
@@ -175,7 +176,7 @@ deleted outright), and the discard pile and shelf themselves. Permanent deletes 
 Press `?` in the app for the full list. The essentials:
 
 - `j`/`k` move, `l`/Enter open, `h`/Backspace up, `Alt+←/→` back/forward
-- `Ctrl+K` command palette & file search across the whole scan, `Ctrl+L` type a path; `$name` finds classes and
+- `Ctrl+K` command palette & file search across the whole scan (with a preview of the highlighted file), `Ctrl+L` type a path; `$name` finds classes and
   functions in the code graph
 - `/` filter (from two letters on it also lists matches in all subfolders below, by their relative path), `Space` Quick Look, `Enter`/`o` open (a `.desktop` file starts its program), `Ctrl+Enter` open with … (with "always use this app"),
   `e` show in folder, `y` copy path

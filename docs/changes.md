@@ -2,6 +2,17 @@
 
 What changed and why, newest first.
 
+## Previews in the file picker, in Ctrl+K and on more pages
+
+The file picker (Open/Save dialogs of other apps) shows a preview of the file under the cursor on the right –
+images, the first page of PDFs (with the page count) and office documents, a video frame, album and e-book covers,
+the first lines of text – and `Space` opens the full Quick Look there too. `Ctrl+K` shows the same preview beside
+the results for files, folders and `?` hits. The details panel now also appears on *Sort Downloads* and in the dual
+view when the window is at least 1700 px wide. Before, you had to pick a file blind or leave the dialog to look.
+The preview lives in one widget (`ui/previewbox.py`) that the details panel, picker and palette share. *Clean Up*
+keeps its own detail panel, and *Virus Scan* gets no preview on purpose: rendering a flagged file would run
+pdftoppm/ffmpeg on possibly malicious input.
+
 ## Code graph: Monkey C (Garmin Connect IQ)
 
 graphify has no reader for Monkey C, so `.mc` files were left out of the graph (in cy, the whole Garmin part).
