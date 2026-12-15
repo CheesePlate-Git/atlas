@@ -428,6 +428,34 @@ class ShareDelegate(QStyledItemDelegate):
         p.restore()
 
 
+class NameDelegate(QStyledItemDelegate):
+    """Renaming in a list: the name, with the extension in grey and a type menu (ui/nameedit.py)."""
+
+    def createEditor(self, parent, opt, index):
+        from .nameedit import NameEdit
+        n = index.data(NODE_ROLE)
+        ed = NameEdit(parent, is_dir=bool(n is not None and n.is_dir), compact=True)
+        ed.returnPressed.connect(lambda: self._done(ed, QStyledItemDelegate.SubmitModelCache))
+        ed.finished.connect(lambda: self._done(ed, QStyledItemDelegate.SubmitModelCache))
+        ed.cancelled.connect(lambda: self._done(ed, QStyledItemDelegate.RevertModelCache))
+        return ed
+
+    def _done(self, ed, hint):
+        if getattr(ed, "_closed", False):
+            return
+        ed._closed = True
+        if hint == QStyledItemDelegate.SubmitModelCache:
+            self.commitData.emit(ed)
+        self.closeEditor.emit(ed, hint)
+
+    def setEditorData(self, ed, index):
+        ed.setText(index.data(Qt.EditRole) or "")
+        ed.select_stem()
+
+    def setModelData(self, ed, model, index):
+        model.setData(index, ed.text(), Qt.EditRole)
+
+
 def make_table(model, proxy=None, stretch_col=0, widths=None) -> QTableView:
     from .filetable import FileTable
     t = FileTable()
@@ -465,6 +493,8 @@ def make_table(model, proxy=None, stretch_col=0, widths=None) -> QTableView:
             h.resizeSection(i, widths.get(c, defaults.get(c, 120)))
     if "share" in cols:
         t.setItemDelegateForColumn(cols.index("share"), ShareDelegate(t))
+    if "name" in cols:
+        t.setItemDelegateForColumn(cols.index("name"), NameDelegate(t))
     return t
 
 

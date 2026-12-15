@@ -308,7 +308,7 @@ class MainWindow(QMainWindow):
         self.settings_view.changed.connect(self.apply_setting)
         self._setup_dnd()
         self._setup_pane()
-        self.explorer.table.itemDelegate().closeEditor.connect(self._name_editor_closed)
+        self.explorer.table.itemDelegateForColumn(0).closeEditor.connect(self._name_editor_closed)
 
         # restore toggles
         self.inspector_on = self.settings.value("inspector", True, type=bool)
@@ -2133,8 +2133,14 @@ class MainWindow(QMainWindow):
         stem = len(text) if select_all or n.is_dir or n.name.startswith(".") else len(os.path.splitext(text)[0])
 
         def select():
+            from .nameedit import NameEdit
             ed = QApplication.focusWidget()
-            if isinstance(ed, QLineEdit) and ed.parent() is not None:
+            if isinstance(ed, QLineEdit) and isinstance(ed.parent(), NameEdit):     # extension sits apart
+                ne = ed.parent()
+                if ne.text() != text:
+                    ne.setText(text)
+                ne.select_stem()
+            elif isinstance(ed, QLineEdit) and ed.parent() is not None:
                 if ed.text() != text:
                     ed.setText(text)
                 ed.setSelection(0, stem)

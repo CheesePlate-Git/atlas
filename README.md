@@ -25,7 +25,8 @@ File”, “Save As” and “Select Folder” in apps that use the desktop port
 Firefox, Flatpaks, Qt apps with the portal theme) open a small Atlas window instead of the GTK dialog – places
 and your recent folders on the left, a preview of the file under the cursor on the right (images, first page of
 PDFs and office documents, video frames, text), `Space` Quick Look, `Enter` opens a folder or picks, `Backspace` goes up, `/` filters, `Ctrl+L`
-types a path, `.` shows hidden files, `Esc` cancels. It is an `xdg-desktop-portal` FileChooser backend
+types a path, `.` shows hidden files, `Esc` cancels. In *Save As* the extension sits in grey at the end of the name
+field; its menu lists the file types the app offers. It is an `xdg-desktop-portal` FileChooser backend
 (`atlas.sh --portal`, started by D-Bus when needed); *Use standard picker* switches back.
 
 ## Views (keys 1–9)
@@ -186,7 +187,7 @@ Press `?` in the app for the full list. The essentials:
   `Ctrl+Z` undo, `U` undo history, `?…` in the filter or `Ctrl+K` searches inside files
 - `Shift+↑/↓` mark (marks stay after letting go of Shift), `Insert` mark and move on, `Esc` clear marks
 - `Ctrl+G` Git panel (changes, commit, graph, branches, pull/push)
-- `F2` rename, `Ctrl+C/X/V` copy/cut/paste (cut items are greyed out until you paste them, `Esc` cancels the cut), `Ctrl+Shift+N` new folder, `Ctrl+N` new file (type name and extension, `Enter` creates, `Esc` cancels). Right-click → *Create New* also offers starters (text, Markdown, Python/shell script, HTML, JSON) and your `~/Templates`
+- `F2` rename (the extension sits apart in grey at the end; click it for a menu of file types of the same kind, or all types – typing `name.ext` works too), `Ctrl+C/X/V` copy/cut/paste (cut items are greyed out until you paste them, `Esc` cancels the cut), `Ctrl+Shift+N` new folder, `Ctrl+N` new file (type name and extension, `Enter` creates, `Esc` cancels). Right-click → *Create New* also offers starters (text, Markdown, Python/shell script, HTML, JSON) and your `~/Templates`
 - `g h` home, `g d` downloads, `g o` documents, `g s` whole computer, `g g`/`G` top/bottom, `Ctrl+D` add the
   folder to the sidebar
 - `t` treemap, `i` details panel, `Ctrl+B` sidebar, `.` hidden files (Settings → *Hidden files at the bottom*

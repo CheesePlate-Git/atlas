@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QHeaderView, QLineE
 
 from ..core import fmt, model as M
 from . import icons, theme
+from .nameedit import NameEdit
 from .previewbox import PreviewBox
 from .sidebar import ROLE_ICON, ROLE_PATH, ROLE_SUB, SideList, places
 from .state import history, settings
@@ -215,7 +216,12 @@ class Picker(QWidget):
         self.count_lbl = label("", "Faint")
 
         # footer
-        self.name_edit = QLineEdit(name)
+        # Save As: name with the extension in grey; its menu holds the app's file types (merged with the filters)
+        self.name_edit = NameEdit()
+        self.name_edit.filters = [(fname, [p[1:] for p in pats if p.startswith("*.") and "*" not in p[2:]])
+                                  for fname, pats in self.filters]
+        self.name_edit.filterChosen = lambda i: self.filter_box.setCurrentIndex(i)
+        self.name_edit.setText(name)
         self.name_edit.setPlaceholderText("File name")
         self.name_edit.returnPressed.connect(self.accept)
         self.name_edit.textChanged.connect(lambda _: self._update_accept())
@@ -225,7 +231,7 @@ class Picker(QWidget):
         if self.filters:
             self.filter_box.setCurrentIndex(max(0, min(current_filter, len(self.filters) - 1)))
         self.filter_box.currentIndexChanged.connect(lambda _: self.reload())
-        self.filter_box.setVisible(bool(self.filters) and mode in ("open", "save"))
+        self.filter_box.setVisible(bool(self.filters) and mode == "open")
         self.b_cancel = QPushButton("Cancel")
         self.b_cancel.clicked.connect(self.cancel)
         self.accept_text = accept_label.replace("_", "") if accept_label else \
@@ -282,9 +288,12 @@ class Picker(QWidget):
         self.go(start, push=False)
         self._size_to_screen()
         (self.name_edit if mode == "save" else self.table).setFocus()
-        if mode == "save" and name:
-            stem = os.path.splitext(name)[0]
-            self.name_edit.setSelection(0, len(stem))
+        if mode == "save":
+            i = self.filter_box.currentIndex()
+            exts = self.name_edit.filters[i][1] if 0 <= i < len(self.name_edit.filters) else []
+            if not self.name_edit.ext() and exts:       # the app's chosen type gives the extension
+                self.name_edit.set_ext(exts[0])
+            self.name_edit.select_stem()
 
     # ------------------------------------------------------------ layout
     def _size_to_screen(self):

@@ -2,6 +2,16 @@
 
 What changed and why, newest first.
 
+## Name fields show the extension apart, with a type menu
+
+When renaming (`F2`), naming a new file (`Ctrl+N`) and in the picker's *Save As*, the name field holds only the
+name; the extension (with its dot) sits in grey at the right end. Clicking it opens a menu: types of the same kind
+as the file (or, in *Save As*, the types the app offers – this replaces the separate type dropdown there), *No
+extension*, and *All types* by category. Typing `notes.md` into the name still works: on `Enter` or when leaving the
+field the typed extension takes the grey one's place. The point is that editing a name no longer risks breaking the
+extension, and changing the type is one click. Changing the extension only renames; it does not convert the file.
+One widget (`ui/nameedit.py`) serves all three places; in lists it is the editor of the name column.
+
 ## Previews in the file picker, in Ctrl+K and on more pages
 
 The file picker (Open/Save dialogs of other apps) shows a preview of the file under the cursor on the right –
